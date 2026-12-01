@@ -90,6 +90,7 @@
         <a href="{% url 'library:quality-report' %}" class="{% if request.resolver_match.url_name == 'quality-report' or request.resolver_match.url_name == 'edit-tags' %}active{% endif %}">Tag health</a>
         <a href="{% url 'library:browse' %}" class="{% if request.resolver_match.url_name == 'browse' %}active{% endif %}">Browse</a>
         <a href="{% url 'library:explore' %}" class="{% if request.resolver_match.url_name == 'explore' or request.resolver_match.url_name == 'decade-index' or request.resolver_match.url_name == 'enrichment' %}active{% endif %}">Explore</a>
+        {% if request.user.is_active and request.user.is_superuser %}<a href="{% url 'versus-update' %}">Update</a>{% endif %}
       </nav>
     {% endif %}
     <main class="page-content">

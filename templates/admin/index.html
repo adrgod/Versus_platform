@@ -1,0 +1,12 @@
+{% extends "admin/index.html" %}
+{% block content %}
+{% if request.user.is_active and request.user.is_superuser %}
+<div class="module" id="versus-update-module">
+  <table>
+    <caption>Deployment</caption>
+    <tbody><tr><th scope="row"><a href="{% url 'versus-update' %}">Update application</a></th><td></td></tr></tbody>
+  </table>
+</div>
+{% endif %}
+{{ block.super }}
+{% endblock %}

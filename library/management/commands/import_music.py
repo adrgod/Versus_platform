@@ -8,6 +8,7 @@ from django.db import transaction
 from library.services.files_scanner import read_all_metadata
 from library.services.importer import SUPPORTED_MODELS, import_records
 from library.services.carry_over import import_and_carry_over
+from versus_site.update import admission
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -38,6 +39,14 @@ class Command(BaseCommand):
             return json.load(config_file)
 
     def handle(self, *args, **options):
+        # Writes the catalogue: hold the update gate for the whole run.
+        try:
+            with admission.hold():
+                return self._handle(*args, **options)
+        except admission.UpdateInProgress as error:
+            raise CommandError(str(error)) from None
+
+    def _handle(self, *args, **options):
         path = options["path"]
         dry_run = options["dry_run"]
         if not path.exists():

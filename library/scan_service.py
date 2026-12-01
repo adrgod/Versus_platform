@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from django.db import connection, transaction
 from django.utils import timezone
 
+from versus_site.update import admission
+
 from . import repository
 from .models import LibraryState, Track
 from .services.files_scanner import read_all_metadata, read_metadata_for_files
@@ -57,11 +59,12 @@ def scan_library(source_folder):
         raise
 
 
-def _scan_worker(source_folder):
+def _scan_worker(source_folder, gate):
     try:
         scan_library(source_folder)
     finally:
         _scan_lock.release()
+        admission.release(gate)
         connection.close()  # this thread's own database connection
 
 
@@ -69,18 +72,22 @@ def start_scan(source_folder):
     global _scan_thread
     if not _scan_lock.acquire(blocking=False):
         return False
+    gate = None
     try:
+        # The worker owns this update-gate admission for its whole lifetime.
+        gate = admission.acquire()
         source_folder = repository.resolve_allowed_folder(source_folder)
-    except Exception:
+        _scan_thread = threading.Thread(
+            target=_scan_worker,
+            args=(source_folder, gate),
+            name="music-library-scan",
+            daemon=True,
+        )
+        _scan_thread.start()
+    except BaseException:
         _scan_lock.release()
+        admission.release(gate)
         raise
-    _scan_thread = threading.Thread(
-        target=_scan_worker,
-        args=(source_folder,),
-        name="music-library-scan",
-        daemon=True,
-    )
-    _scan_thread.start()
     return True
 
 
@@ -103,6 +110,11 @@ class TagReadResult:
 
 
 def read_local_tags(*, album_ids=None, artist_ids=None):
+    with admission.hold():
+        return _read_local_tags(album_ids=album_ids, artist_ids=artist_ids)
+
+
+def _read_local_tags(*, album_ids=None, artist_ids=None):
     """Read Local MP3 Tags again for the tracks of these albums or artists.
 
     Only the files already in the catalogue are read (new files arrive with Import

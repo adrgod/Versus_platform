@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from django.db import connection
 from django.utils import timezone
 
+from versus_site.update import admission
+
 from .services import allmusic, discogs, fill_missing, insights, metal_archives
 from .services.enrichment import EnrichmentStats, enrich_library
 
@@ -59,7 +61,7 @@ def running_job():
     return next((job for job in _jobs.values() if job.running), None)
 
 
-def _worker(job):
+def _worker(job, gate=None):
     runner, _ = RUNNERS[job.kind]
     try:
         def progress(stats):
@@ -71,6 +73,7 @@ def _worker(job):
         job.running = False
         job.finished = timezone.now()
         _lock.release()
+        admission.release(gate)
         connection.close()
 
 
@@ -78,9 +81,18 @@ def start_job(kind, **options):
     """Start a run; False when any job is already going."""
     if not _lock.acquire(blocking=False):
         return False
-    job = BackgroundJob(kind=kind, options=options, stats=RUNNERS[kind][1]())
-    _jobs[kind] = job
-    threading.Thread(target=_worker, args=(job,), name=f"{kind}-lookup", daemon=True).start()
+    gate = None
+    try:
+        # The worker owns this update-gate admission for its whole lifetime.
+        gate = admission.acquire()
+        job = BackgroundJob(kind=kind, options=options, stats=RUNNERS[kind][1]())
+        thread = threading.Thread(target=_worker, args=(job, gate), name=f"{kind}-lookup", daemon=True)
+        thread.start()
+        _jobs[kind] = job
+    except BaseException:
+        _lock.release()
+        admission.release(gate)
+        raise
     return True
 
 

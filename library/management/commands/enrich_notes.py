@@ -1,7 +1,8 @@
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from library.models import Artist
 from library.services import insights
+from versus_site.update import admission
 
 
 class Command(BaseCommand):
@@ -21,6 +22,14 @@ class Command(BaseCommand):
                             help="Do not look lyrics up on LRCLIB.")
 
     def handle(self, *args, **options):
+        # Writes the catalogue: hold the update gate for the whole run.
+        try:
+            with admission.hold():
+                return self._handle(*args, **options)
+        except admission.UpdateInProgress as error:
+            raise CommandError(str(error)) from None
+
+    def _handle(self, *args, **options):
         artist_ids = None
         if options["artist"]:
             artist_ids = []

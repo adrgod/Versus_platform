@@ -2,13 +2,18 @@
 
 This setup prepares the library for browser access away from home
 (for example on a work device where you cannot install a VPN). The target is
-UGREEN DXP4800 Plus on UGOS Pro 1.21.1.0016. Docker/Caddy are unavailable on
-the development machine: image builds, gateway configuration and these NAS
-instructions have not been verified end to end. Check each result as you go.
+UGREEN DXP4800 Plus on UGOS Pro 1.21.1.0016. Docker is unavailable on the
+development machine. Both Caddyfiles validate and their routes were tested
+locally with Caddy 2.11.9 over plain HTTP against a fake app
+(`deployment/test_gateway.py`), but image builds, Compose mounts, HTTPS
+certificates, NAS SSH/sudo and these NAS instructions have not been verified
+end to end. Check each result as you go.
 
 The stack has two containers. `app` (Django/Gunicorn) has **no published
 port**; only `gateway` (Caddy) is reachable and terminates HTTPS. Never add a
 `ports:` entry to `app`, and never forward the NAS admin UI, SSH or SMB ports.
+The optional [admin-triggered update](#admin-triggered-updates-optional-off-by-default)
+adds no service: it uses the existing NAS SSH and a one-shot root helper.
 
 Follow the stages in order. Do not give anyone else an account until stage 4
 is finished: before that, the site has no publicly trusted HTTPS.
@@ -214,7 +219,12 @@ down` (without `-v`) is safe.
 To bring in an existing local catalogue instead, see the note at the end of
 the next section: its stored absolute music paths must match the container's.
 
-## Updating
+## Updating (ordinary manual setup)
+
+Use this only while `VERSUS_APP_IMAGE` in `.env` is empty, i.e. the
+admin-triggered update below has never deployed a release. Once it has, these
+commands would rebuild an old checkout under the pinned image tag; follow
+[Operating a managed install](#operating-a-managed-install) instead.
 
 ```sh
 docker compose stop                    # after active jobs finish; take a backup
@@ -236,6 +246,560 @@ PyYAML installed to include Compose structure tests (otherwise those skip).
 Dependencies are pinned in `requirements.txt`; to update them, change it,
 rebuild and rerun the tests. If tests fail, do not run `up`; the old
 containers keep the previous image until replaced.
+
+## Admin-triggered updates (optional, off by default)
+
+A superuser can open **Update application** (Django admin, `/admin/update/`,
+or the admin link in the app menu), pick a published GitHub release, confirm
+with their password, and the NAS replaces the app container, runs migrations
+and returns the site. Staff and Library Editors cannot see or use it.
+
+What it is and is not:
+
+- **No new service.** The stack stays two containers. The app connects over
+  the NAS's *existing* SSH service with a dedicated key whose forced command
+  runs one root-owned helper (`deployment/host.py`) that detaches a one-shot
+  job and exits when done. Nothing polls GitHub or runs on a schedule: the
+  release list is fetched only when a superuser opens the page.
+- **Only stable releases**: published, not draft or prerelease, tag exactly
+  `vN.N.N` or `N.N.N`, from `adrgod/Versus_platform` only (the repository is
+  fixed in `deployment/protocol.py`). Only the most recent 30 releases are
+  listed. The tag is pinned to its commit and re-checked on the NAS; a tag
+  moved after selection is rejected.
+- **The first release containing this feature must be installed manually**
+  (steps below). Later *compatible* releases can use the button.
+- **It never kills work.** Running Import Data, lookups, enrichment or Edit
+  Tags hold the app's admission lock; if they have not drained 30 s
+  (`admission_timeout_seconds`) after the gate goes up, the update fails with
+  `app_busy` and the old app keeps running. Retry when they finish.
+- **The NAS must be awake** and its SSH service and the gateway running.
+  Nothing wakes the NAS; disk hibernation may delay or time out a step. Neither
+  has been verified on the DXP4800 Plus.
+- **Not verified end to end.** Docker, UGOS SSH/sudo behaviour and these
+  commands were not available on the development machine; Caddy routes were
+  tested only locally (see Checks below). Every command below
+  is a template: run the verification step after each one and stop if it
+  differs. Menu names in UGOS are not documented here because they were not
+  verified.
+- **Supply-chain boundary.** Whoever can publish a release in the repository
+  can run code on the NAS as the app and as root during the image build. Keep
+  release publishing restricted (protected tags, 2FA) and review releases
+  before deploying them.
+
+### Requirements to check on the NAS
+
+Check these first and stop if any is missing; do not substitute guesses.
+
+```sh
+command -v sudo visudo python3 git docker
+/usr/bin/python3 -c 'import sys; print(sys.version)'   # needs Python 3.7 or later
+docker compose version
+docker compose up --help | grep -- '--pull'             # helper uses `up --pull never`
+git --version
+ssh -V                                                  # OpenSSH >= 7.2 for `restrict`
+readlink -f "$(command -v docker)" "$(command -v git)"
+sudo grep -E '^[@#]includedir' /etc/sudoers             # must include /etc/sudoers.d
+```
+
+- Python 3.7 is the minimum inferred from the code (f-strings, zero-width
+  `re.split`); the helper uses only the standard library. It has only been
+  tested locally with Python 3.14. The wrapper below hard-codes
+  `/usr/bin/python3`; if that path differs, change it in the wrapper.
+- The `docker` and `git` paths you put in the helper configuration must be the
+  `readlink -f` results: the helper rejects any symlink in a trusted path.
+  The interpreter is the one exception: `/usr/bin/python3` is commonly a
+  symlink (e.g. to `python3.11`), so `--check` allows exactly one symlink hop
+  there and verifies the dereferenced target instead (see step 2).
+- If UGOS only lets administrator accounts use SSH, the dedicated account
+  would be an administrator and the forced command on its key becomes the only
+  restriction. Decide whether you accept that before continuing.
+
+### Trusted layout (example names)
+
+The helper runs as root and trusts only root-owned paths: **every** component
+from `/` down to each configured file or directory must be owned by root, not
+group/other-writable, and not a symlink. `--check` enforces this. The layout
+below is a suggestion, not a known UGOS location; confirm the filesystem
+survives reboots and firmware updates and has enough space before using it
+(`df -h /opt`), or choose other root-owned paths and substitute them
+everywhere.
+
+| Path | Owner / mode | Purpose |
+| --- | --- | --- |
+| `/opt/versus-deploy` | root 0755 | Trusted project checkout (`compose.yaml`, Caddyfiles, `config.docker.json`); never `git pull`ed by the helper |
+| `/opt/versus-deploy/.env` | root 0600 | Runtime secrets and the managed `VERSUS_APP_IMAGE` |
+| `/usr/local/lib/versus-update/deployment/` | root 0755, files 0644 | Installed `host.py`, `protocol.py`, `__init__.py` |
+| `/usr/local/sbin/versus-update` | root 0755 | Fixed wrapper |
+| `/etc/versus-update.json` | root 0600 | Helper configuration (fixed path in `host.py`) |
+| `/opt/versus-update/state` | root 0755 | Host state: `status.json`, `maintenance`, `admission.lock`, `target.json`; mounted **read-only** into app and gateway |
+| `/opt/versus-update/private` | root 0700 | Operation records, logs, backups, staging. **Never mount it into any container, especially not Caddy** |
+| `/opt/versus-update/public` | root 0755, files 0644 | Copy of `deployment/public` served by Caddy during updates |
+| `/opt/versus-update/app-credentials` | root 0755 | App SSH key (10001, 0400), `known_hosts` (root, 0444), optional app GitHub token (10001, 0400) |
+| `/etc/versus-update-github-token` | root 0600 | Optional host GitHub token; a different file from the app's |
+
+Status is kept in `state`, separate from `private`: the app and Caddy can read
+the public status and gate, never the logs, backups or tokens.
+
+### 1. Manual first install of the feature release
+
+Do this from an account with sudo on the NAS. Pick the release tag that first
+contains this feature and check its commit on GitHub yourself.
+
+```sh
+sudo install -d -o root -g root -m 0755 /opt/versus-deploy
+sudo git clone --depth 1 --branch vX.Y.Z https://github.com/adrgod/Versus_platform.git /opt/versus-deploy
+sudo git -C /opt/versus-deploy rev-parse HEAD        # compare with the release commit on GitHub
+sudo chown -R root:root /opt/versus-deploy
+sudo chmod -R go-w /opt/versus-deploy
+```
+
+For a private repository, clone with a credential you type at the prompt;
+never put a token in the URL or on the command line (it lands in shell
+history and the process list). If you transferred the files another way,
+verify them against the release before continuing.
+
+Move your existing `.env` (stage 1) into the trusted checkout and make it
+root-only. The helper rewrites one line of it and requires simple
+`KEY=VALUE` lines: no `export`, no multiline quoted values, and at most one
+`VERSUS_APP_IMAGE=` line written without spaces. Leave the update variables
+at their `.env.example` defaults for now (feature off).
+
+```sh
+sudo install -o root -g root -m 0600 /path/to/existing/.env /opt/versus-deploy/.env
+cd /opt/versus-deploy
+sudo docker compose config --quiet                   # no output = valid; never run it without --quiet
+```
+
+From now on every `docker compose` command for this install runs from
+`/opt/versus-deploy` with `sudo`, because `.env` is readable only by root.
+If your existing data lives in another Compose project directory, keep the
+project name `versus` so the `versus_app_data` volume is reused; verify with
+`sudo docker volume ls`. Build and start this release manually, as in
+[Updating](#updating-ordinary-manual-setup), recording the commit:
+
+```sh
+sudo env APP_COMMIT="$(sudo git -C /opt/versus-deploy rev-parse HEAD)" docker compose build
+sudo docker compose up -d
+```
+
+### 2. Install the host helper
+
+Copy exactly three files from the verified checkout. The helper is never
+updated by the button; see [Release compatibility](#release-compatibility-and-manual-helper-upgrades).
+
+```sh
+sudo install -d -o root -g root -m 0755 /usr/local/lib/versus-update /usr/local/lib/versus-update/deployment
+sudo install -o root -g root -m 0644 /opt/versus-deploy/deployment/__init__.py \
+  /opt/versus-deploy/deployment/protocol.py /opt/versus-deploy/deployment/host.py \
+  /usr/local/lib/versus-update/deployment/
+sudo install -d -o root -g root -m 0755 /opt/versus-update /opt/versus-update/state \
+  /opt/versus-update/public /opt/versus-update/app-credentials
+sudo install -d -o root -g root -m 0700 /opt/versus-update/private
+sudo install -o root -g root -m 0644 /opt/versus-deploy/deployment/public/maintenance.html \
+  /opt/versus-deploy/deployment/public/maintenance.css /opt/versus-deploy/deployment/public/maintenance.js \
+  /opt/versus-update/public/
+```
+
+Create the wrapper with `sudoedit /usr/local/sbin/versus-update` (or another
+root editor), containing exactly:
+
+```sh
+#!/bin/sh
+exec /usr/bin/python3 -I -B /usr/local/lib/versus-update/deployment/host.py "$@"
+```
+
+```sh
+sudo chown root:root /usr/local/sbin/versus-update
+sudo chmod 0755 /usr/local/sbin/versus-update
+```
+
+Do not run `python3` on the installed files any other way, and keep the
+install directory free of `__pycache__`. `--check` verifies, and only
+verifies, this code chain:
+
+- the running `host.py` and the loaded `deployment/__init__.py` and
+  `protocol.py` are exactly the files in `/usr/local/lib/versus-update/deployment/`
+  (their real `__file__` paths, never the current directory), and every path
+  component from `/` is root-owned, not group/other-writable and not a
+  symlink (a symlinked install fails; it is not resolved);
+- `/usr/local/sbin/versus-update` passes the same check, is executable and
+  contains exactly the two lines above;
+- the wrapper's interpreter and the running `sys.executable` are the same
+  file: their directories pass the same check, at most one symlink hop is
+  followed and its target must be a root-owned regular executable file.
+
+It does not verify the Python standard library, shared libraries, `/bin/sh`,
+sudo or sshd; those are trusted as part of the OS. A `--check` run from a
+development checkout always fails, because those fixed paths are not the
+running code.
+
+The wrapper forwards arguments so that **root** can run `--initialize`,
+`--check` and `--recover`. The SSH path cannot pass any: the sudo rule below
+allows the wrapper only with no arguments, and the helper also refuses
+operator modes unless it is already root.
+
+### 3. Helper configuration
+
+Write `/etc/versus-update.json` (root, 0600; any group/other permission is
+rejected). The repository's
+`deployment/versus-update.example.json` shows the shape, but its `/volume1/...`
+paths are placeholders, not known NAS paths. With the layout above:
+
+```json
+{
+  "repository": "adrgod/Versus_platform",
+  "docker": "<readlink -f result for docker>",
+  "git": "<readlink -f result for git>",
+  "compose_file": "/opt/versus-deploy/compose.yaml",
+  "env_file": "/opt/versus-deploy/.env",
+  "project_dir": "/opt/versus-deploy",
+  "project_name": "versus",
+  "app_service": "app",
+  "app_volume": "versus_app_data",
+  "state_dir": "/opt/versus-update/state",
+  "private_dir": "/opt/versus-update/private",
+  "github_token_file": null,
+  "backup_retention": 5
+}
+```
+
+- `app_volume` must be the volume Compose actually uses
+  (`sudo docker volume ls`); the helper refuses a volume not labelled with
+  project `versus`.
+- Other keys (timeouts, `test_labels`, `restart_policy`, `volume_mount`,
+  `db_filename`) are optional; see `CONFIG_SCHEMA` in `deployment/host.py`.
+  Unknown keys are rejected.
+- **Private repository only:** create a fine-grained GitHub token limited to
+  this repository with read-only repository contents (and metadata) and no
+  other permission, store it in `/etc/versus-update-github-token` (root, 0600,
+  token only), and set `"github_token_file"` to that path. The helper never
+  puts it in argv or logs. The app needs its own read-only token to list
+  releases (below); use a separate token file so either can be revoked alone.
+
+```sh
+sudo chown root:root /etc/versus-update.json && sudo chmod 0600 /etc/versus-update.json
+sudo /usr/local/sbin/versus-update --initialize      # creates private dirs and state/admission.lock
+sudo /usr/local/sbin/versus-update --check           # must print: config ok
+```
+
+`--check` is read-only and prints the first failing path (owner, mode,
+symlink, missing file, bad `.env` line) without printing file contents. Fix and
+repeat until it prints `config ok`.
+
+### 4. Restricted SSH account, sudo rule and key
+
+Use a dedicated NAS account (example name `versusupd`) that is **not** in the
+`docker` group and has no other sudo rights. How to create accounts on UGOS was
+not verified; use the supported UGOS method. Never forward SSH on the router.
+
+Sudo rule, in a separate file edited only through `visudo`:
+
+```sh
+sudo visudo -f /etc/sudoers.d/versus-update
+```
+
+```text
+Defaults!/usr/local/sbin/versus-update env_keep += "SSH_ORIGINAL_COMMAND"
+Defaults!/usr/local/sbin/versus-update !requiretty
+versusupd ALL=(root) NOPASSWD: /usr/local/sbin/versus-update ""
+```
+
+The `""` means "no arguments allowed"; do not use a wildcard. `env_keep` is
+scoped to this command only and is needed because the helper verifies that
+the SSH client asked for exactly `versus-update`.
+
+```sh
+sudo chmod 0440 /etc/sudoers.d/versus-update
+sudo visudo -c
+sudo -l -U versusupd                     # must list only the rule above
+```
+
+App key, generated on the NAS into the root-owned credentials directory (no
+passphrase: the app connects non-interactively):
+
+```sh
+sudo ssh-keygen -t ed25519 -N '' -C versus-app-update -f /opt/versus-update/app-credentials/id_ed25519
+sudo chown 10001:10001 /opt/versus-update/app-credentials/id_ed25519
+sudo chmod 0400 /opt/versus-update/app-credentials/id_ed25519
+sudo cat /opt/versus-update/app-credentials/id_ed25519.pub
+```
+
+Add that public key as **one** line to `versusupd`'s `~/.ssh/authorized_keys`
+(the directory 0700 and the file 0600, owned by `versusupd`):
+
+```text
+restrict,command="sudo -n /usr/local/sbin/versus-update" ssh-ed25519 AAAA...your-key... versus-app-update
+```
+
+- If `ssh -V` is older than 7.2, replace `restrict` with
+  `no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty,no-user-rc`.
+- Optionally prefix `from="<address>",` with the source address sshd sees for
+  the app container. That address depends on Docker networking on the NAS and
+  is not known here: read it from the SSH log after a first test, do not guess.
+
+Pinned host key. Read the NAS's own host public key **on the NAS** (that is
+the out-of-band check; do not trust `ssh-keyscan` over the network). The usual
+OpenSSH path is shown; confirm it exists on UGOS. Write the host exactly as it
+will be in `VERSUS_UPDATE_SSH_HOST`; for a port other than 22, write
+`[host]:port`.
+
+```sh
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub     # note the SHA256 fingerprint
+printf '%s %s\n' '<NAS_ADDRESS>' "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" \
+  | sudo tee /opt/versus-update/app-credentials/known_hosts >/dev/null
+sudo chmod 0444 /opt/versus-update/app-credentials/known_hosts
+```
+
+Optional app GitHub token (private repository): store a *different*
+read-only token in `/opt/versus-update/app-credentials/github_token` owned by
+`10001:10001`, mode 0400. Never put the host's `/etc/versus-update-github-token`
+or anything from `private` in this directory.
+
+### 5. Connect the app and verify before enabling
+
+Edit `/opt/versus-deploy/.env` (`sudoedit`), keeping simple `KEY=VALUE`
+lines. `<NAS_ADDRESS>` must be reachable from inside the app container; which
+address works under Docker on UGOS is not verified.
+
+```sh
+VERSUS_UPDATE_HOST_STATE_DIR=/opt/versus-update/state
+VERSUS_UPDATE_ASSETS_DIR=/opt/versus-update/public
+VERSUS_UPDATE_SECRETS_DIR=/opt/versus-update/app-credentials
+VERSUS_UPDATE_SSH_HOST=<NAS_ADDRESS>
+VERSUS_UPDATE_SSH_PORT=22
+VERSUS_UPDATE_SSH_USER=versusupd
+VERSUS_UPDATE_GITHUB_TOKEN_FILE=                     # or /run/versus-update-ssh/github_token
+VERSUS_UPDATE_STATE_DIR=
+VERSUS_UPDATE_ENABLED=false
+```
+
+```sh
+cd /opt/versus-deploy
+sudo docker compose config --quiet
+sudo docker compose up -d --no-build
+```
+
+Test the SSH chain without starting anything. An empty request must be
+rejected with `invalid_request`; asking for any other command must be
+rejected with `invalid_command`:
+
+```sh
+SSHOPTS='-F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/run/versus-update-ssh/known_hosts -o IdentitiesOnly=yes -o IdentityFile=/run/versus-update-ssh/id_ed25519'
+sudo docker compose exec -T app sh -c "ssh $SSHOPTS -p 22 -l versusupd -- '<NAS_ADDRESS>' versus-update" </dev/null
+sudo docker compose exec -T app sh -c "ssh $SSHOPTS -p 22 -l versusupd -- '<NAS_ADDRESS>' 'versus-update --recover'" </dev/null
+```
+
+A host-key error means `known_hosts` does not match: fix it, never disable
+checking. A password prompt, shell or `sudo: a password is required` means the
+forced command or sudo rule is wrong: stop.
+
+Only after `--check` prints `config ok` (it requires `admission.lock`), set in
+`.env`:
+
+```sh
+VERSUS_UPDATE_STATE_DIR=/run/versus-update
+VERSUS_UPDATE_ENABLED=true
+```
+
+```sh
+sudo /usr/local/sbin/versus-update --check
+sudo docker compose up -d --no-build
+```
+
+Setting `VERSUS_UPDATE_STATE_DIR` before `admission.lock` exists makes the
+app refuse every write (fail closed). Open **Update application** as a
+superuser: it lists any remaining setup problem instead of releases.
+
+### Using it
+
+1. Pick a release; the page shows the current and selected versions.
+2. Confirm with your password. Failed confirmations count toward the normal
+   login lockout.
+3. You are sent to `/_update/`, served by Caddy even while the app is down.
+   Phases: `accepted`, `preparing`, `building`, `testing` (old app still
+   serving), `quiescing`, `backing_up`, `replacing`, `starting`, `checking`,
+   then `complete`, `failed` or `recovery_required`. Elapsed time and last
+   update are shown, not percentages.
+4. The page returns to the site only when the same operation is complete and
+   the **new** version reports ready.
+
+During downtime, new visitors see the maintenance page; pages already open
+get a 503 with `Retry-After` when they submit, and refresh into the status
+page. Logging in is a write, so nobody (including admins) can log in until the
+update finishes or maintenance is resolved on the NAS; the browser cannot
+unlock it.
+
+Alerts are inline on the status page only, and only while it is open: a stale
+warning after 60 s without a host update, a prolonged warning after 10
+minutes, and offline guidance when the phone loses connection. There is no
+email or push notification and no cancel button. Closing the page, losing
+signal or a browser timer firing does **not** cancel or affect the NAS job;
+reopen `/_update/` to see it. Clicking again while a job runs is refused
+(`busy`); the same submission retried is not started twice.
+
+| Result / code | Meaning | What to do |
+| --- | --- | --- |
+| `failed` + `fetch_failed`, `release_mismatch`, `build_failed`, `tests_failed` | Failed before downtime; old app untouched | Read the private log; fix the release |
+| `failed` + `app_busy` | Background work did not drain in 30 s; nothing stopped | Retry after jobs finish |
+| `failed` + `stop_failed`, `backup_failed` | Old version restarted (verified) | Read the log; check disk space |
+| `failed` + `interrupted` | Job died before touching the app, or `--recover` restored the old version | Retry |
+| `recovery_required` | Schema state uncertain or old version could not be verified | [Recovery](#recovery) |
+| `github_unavailable`, `release_not_found`, `release_invalid`, `config_error`, `launch_failed` | Not started | Check token/network/`--check` |
+
+Public status contains only operation id, phase, timestamps and a generic
+code. Details are in `/opt/versus-update/private/logs/<operation>.log`
+(root-only, last 20 kept, 2 MiB each, tokens redacted).
+
+### Operating a managed install
+
+- Each update builds a unique local tag
+  `versus-update:<commit>-<operation id without dashes>` and records the
+  image id it resolved to (`sha256:...`). A tag is mutable, so the helper
+  checks that the tag still resolves to that id before starting the
+  candidate, that the running container's image id equals it, and again
+  before writing the env file. After a healthy update it sets
+  `VERSUS_APP_IMAGE=<that tag>` in `/opt/versus-deploy/.env` (the id is in
+  the private operation record and backup manifest). The helper only accepts
+  an empty value, a `versus-update:` helper or `rollback-` tag, or a bare
+  `sha256:` id written by earlier helper versions; registry references are
+  refused. Never retag or remove the tag in `VERSUS_APP_IMAGE`; `--recover`
+  re-verifies tag, id and running container. From then on start
+  or recreate with **`sudo docker compose up -d --no-build`** only. Never run
+  `docker compose build` or the [ordinary Updating](#updating-ordinary-manual-setup)
+  commands on a managed install: they would build the old checkout and fight
+  the pinned image, which can downgrade code against a migrated database.
+- To return to manual updates deliberately, take a backup, set
+  `VERSUS_APP_IMAGE=` empty, and only then use the ordinary steps.
+- Do not edit or replace files in `/opt/versus-deploy`, `/opt/versus-update`
+  or the helper while an update runs. Do not run independent writers on the NAS
+  during an update. `import_music`, `enrich_library` and `enrich_notes` refuse
+  to run during maintenance; Django's built-in commands (`changepassword`,
+  `createsuperuser`, `axes_reset*`) are **not** gated, so do not run them until
+  the update is complete or recovery is resolved.
+- **Disk.** Each update builds an image `versus-update:<commit>-<operation>` and keeps
+  build cache; neither is pruned automatically, and the helper does not check
+  free space. Check before updating and clean up occasionally, keeping the
+  image in `VERSUS_APP_IMAGE` and any image a recent backup manifest names:
+
+  ```sh
+  df -h /opt /var/lib/docker 2>/dev/null; sudo docker system df
+  sudo docker image ls versus-update
+  sudo docker image rm versus-update:<old-commit>-<old-operation>
+  sudo docker builder prune                           # build cache only; next build is slower
+  ```
+- **Backups.** Before replacing the app the helper takes a verified SQLite
+  backup (database only; caches and static files are rebuildable) into
+  `/opt/versus-update/private/backups/<UTC time>-<operation>/` with
+  `manifest.json` (checksum, previous container/image id, previous
+  `VERSUS_APP_IMAGE`, target commit, tag and image id). The newest 5 are kept
+  (`backup_retention`). They are on the NAS: also keep the full backups from
+  [Backup and restore](#backup-and-restore) elsewhere.
+
+### Recovery
+
+Nothing runs at boot. Recovery is a manual root command and is idempotent:
+
+```sh
+sudo /usr/local/sbin/versus-update --recover
+```
+
+- `no recovery required`: nothing to do.
+- `previous version restored and running`: the job was interrupted **before**
+  any new version started; the helper verified the old container and image and
+  restarted it, then cleared the gate.
+- `maintenance flag cleared; committed version is running`: a healthy update
+  could not lift the gate; now lifted.
+- Anything else prints the operation, backup directory, previous/candidate
+  images and the marker and flag paths, and leaves maintenance on. After a new
+  version has started, migrations may have run, so the helper **never**
+  automatically starts the old image or restores the backup.
+
+Manual resolution, in this order. Either fix forward (deploy a fixed release
+manually) or roll back:
+
+```sh
+B=/opt/versus-update/private/backups/<UTC time>-<operation>
+cd /opt/versus-deploy
+sudo cat "$B/manifest.json"; sudo sha256sum "$B/db.sqlite3"     # checksum must match
+sudo docker compose stop app
+# 1. Keep the current (possibly migrated) database first.
+sudo install -d -o root -g root -m 0700 /opt/versus-update/private/manual
+sudo docker run --rm --network none -v versus_app_data:/data:ro -v /opt/versus-update/private/manual:/out alpine \
+  tar czf /out/app_data-before-restore-$(date +%Y%m%dT%H%M%S).tgz -C /data .
+# 2. Restore the pre-update database.
+sudo docker run --rm --network none -v versus_app_data:/data -v "$B":/backup:ro alpine \
+  sh -c 'rm -f /data/db.sqlite3-wal /data/db.sqlite3-shm && cp /backup/db.sqlite3 /data/db.sqlite3 && chown 10001:10001 /data/db.sqlite3 && chmod 600 /data/db.sqlite3'
+```
+
+3. Give the manifest's `previous_image_id` a fresh local tag (32 lowercase
+   hex characters, e.g. from `uuidgen | tr -d - | tr A-F a-f`) and check that
+   it resolves to that id:
+
+   ```sh
+   ID=<previous_image_id from the manifest, sha256:...>
+   T=versus-update:rollback-<32 hex>
+   sudo docker image tag "$ID" "$T"
+   sudo docker image inspect --format '{{.Id}}' "$T"     # must print $ID
+   ```
+
+   With `sudoedit /opt/versus-deploy/.env`, set `VERSUS_APP_IMAGE=$T` (the
+   tag, written out), then `sudo docker compose up -d --no-build app`,
+   confirm `sudo docker inspect --format '{{.Image}}' "$(sudo docker compose ps -q app)"`
+   prints `$ID`, and check
+   `sudo docker compose logs app` until it serves. The gateway still shows
+   maintenance; check the app with
+   `sudo docker compose exec app python manage.py check`.
+4. Only when verified, lift the gate:
+
+   ```sh
+   sudo rm /opt/versus-update/private/RECOVERY_REQUIRED /opt/versus-update/state/maintenance
+   sudo /usr/local/sbin/versus-update --recover        # must print: no recovery required
+   ```
+
+A rollback discards anything the new version wrote; nothing else could write
+during maintenance. If unsure, leave maintenance on and keep both copies.
+
+### Release compatibility and manual helper upgrades
+
+The button replaces **only** the app image. It never changes `compose.yaml`,
+the Caddyfiles, `.env` (except `VERSUS_APP_IMAGE`), music paths, volumes,
+the helper, its config, the public assets or the sudo/SSH setup, and it never
+runs Compose files from the release. A release is button-compatible only if:
+
+- `deployment/protocol.py` (request, ack, status, target files and phases) is
+  unchanged in meaning;
+- the app still honours the `maintenance` flag and `admission.lock` gate, and
+  provides `python manage.py update_readiness --commit --operation` and the
+  `/_update/ready` check;
+- the image still builds from the root `Dockerfile`, keeps UID 10001, the
+  `/app/db` volume layout and the startup migrate/collectstatic path;
+- the helper's `test_labels` (`library`, `versus_site.tests`,
+  `versus_site.test_update`) still exist;
+- it needs no new Compose, Caddy, mount or environment change.
+
+Any release that changes infrastructure, the protocol, the maintenance assets
+or the helper says so in its notes and must be installed by hand: back up,
+verify the new checkout as in step 1, re-copy the helper files and public
+assets (step 2), update config/`.env` if required, run `--check`, then
+`sudo docker compose up -d --no-build` (or a manual build with
+`VERSUS_APP_IMAGE=` empty). The installed helper is never overwritten by an
+update. Remove any `__pycache__` in the install directory after copying.
+
+### Checks in a development checkout
+
+```sh
+python manage.py test                       # full suite; Compose structure tests need PyYAML
+python -m unittest deployment.test_host     # host helper (mocked Docker/Git/SSH)
+node --test deployment/maintenance.test.js  # status page logic
+python -m unittest deployment.test_gateway  # real Caddy routes; skipped without caddy
+python manage.py check
+docker compose config --quiet               # only where Docker exists; never without --quiet
+```
+
+These use mocks; they do not prove the NAS, Docker, SSH or sudo setup. The
+gateway test runs the real Caddyfile routes on 127.0.0.1 over plain HTTP with
+temporary asset/state directories and a fake app, so it does not cover TLS,
+the Compose network or mount permissions.
 
 # Run with Docker (standalone, this computer only)
 

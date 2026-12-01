@@ -192,6 +192,89 @@ class CaddyfileInvariantTests(SimpleTestCase):
     def test_local_caddyfile_uses_private_ca(self):
         self.assertIn('tls internal', self.check('Caddyfile.local'))
 
+    def test_local_and_production_differ_only_in_tls(self):
+        def strip(text):
+            return [
+                line for line in text.splitlines()
+                if line.strip() != 'tls internal' and not line.startswith('# Private testing only.')
+            ]
+
+        self.assertEqual(strip(read('Caddyfile')), strip(read('Caddyfile.local')))
+
+    def test_update_status_and_maintenance_gate(self):
+        for name in ('Caddyfile', 'Caddyfile.local'):
+            with self.subTest(name=name):
+                self.check_update_gate(name)
+
+    def check_update_gate(self, name):
+        site = re.sub(r'^\s*#.*$', '', caddy_site_block(read(name)), flags=re.M)
+        flat = re.sub(r'\s+', ' ', site)
+        # One proxy only: the readiness probe shares the main header_up rules.
+        self.assertEqual(site.count('reverse_proxy '), 1)
+        self.assertEqual(site.count('header_up X-Forwarded-For'), 1)
+        # Only the two read-only mounts are served from disk, never browsed.
+        roots = set(re.findall(r'\broot (?:\* )?(\S+)', site))
+        self.assertEqual(roots, {'/srv/versus-update/state', '/srv/versus-update/assets'})
+        self.assertNotIn('browse', site)
+        self.assertNotIn('try_files {path}', site)
+        # The state root only ever exposes status.json and the maintenance flag check.
+        self.assertNotRegex(site, r'target\.json|admission\.lock')
+        self.assertEqual(set(re.findall(r'try_files (\S+)', site)), {'/status.json', '/maintenance'})
+        self.assertEqual(
+            set(re.findall(r'rewrite \* (\S+)', site)),
+            {'/maintenance.html', '/maintenance.css', '/maintenance.js', '/status.json'},
+        )
+        self.assertIn(
+            'handle @update_status_file { root * /srv/versus-update/state rewrite * /status.json '
+            'header Content-Type application/json file_server }',
+            flat,
+        )
+        self.assertIn('@update_status_file { path /_update/status.json file {', flat)
+        self.assertIn('respond `{"error":"status_unavailable"}` 404', site)
+        # Exact public paths; /_update/ready GET/HEAD bypasses the area and the gate.
+        for matcher in (
+            '@update_page path /_update /_update/',
+            '@update_css path /_update/maintenance.css',
+            '@update_js path /_update/maintenance.js',
+        ):
+            self.assertIn(matcher, flat)
+        bypass = 'not { path /_update/ready method GET HEAD }'
+        self.assertIn('@update_area { path /_update /_update/* ' + bypass + ' }', flat)
+        self.assertIn('@maintenance { file { root /srv/versus-update/state try_files /maintenance } ' + bypass + ' }', flat)
+        self.assertIn('@update_write not method GET HEAD', flat)
+        self.assertIn('respond `{"error":"method_not_allowed"}` 405', site)
+        # Explicit order: status area, then the gate, then the app.
+        area = flat.index('handle @update_area {')
+        gate = flat.index('handle @maintenance {')
+        proxy = flat.index('reverse_proxy app:8000 {')
+        self.assertLess(flat.index('route {'), area)
+        self.assertLess(area, gate)
+        self.assertLess(gate, proxy)
+        # Status responses are never cached or sniffed.
+        area_block = flat[area:gate]
+        self.assertIn('Cache-Control no-store', area_block)
+        self.assertIn('X-Content-Type-Options nosniff', area_block)
+        self.assertIn("default-src 'none'; script-src 'self'", area_block)
+        # Gate: HTML 503 for reads, JSON 503 for writes, both no-store with Retry-After.
+        gate_block = flat[gate:proxy]
+        self.assertIn('Retry-After 30', gate_block)
+        self.assertIn('Cache-Control no-store', gate_block)
+        self.assertIn('handle @maintenance_read {', gate_block)
+        self.assertIn('file_server { status 503 }', gate_block)
+        self.assertIn('respond `{"error":"maintenance","status_url":"/_update/"}` 503', gate_block)
+        # Upstream 502/503/504: maintenance page for navigations only.
+        self.assertIn('@upstream_unavailable status 502 503 504', flat)
+        self.assertIn(
+            '@upstream_navigation { method GET HEAD header Accept *text/html* not path /_update/* }', flat
+        )
+        self.assertIn('handle { copy_response_headers copy_response }', flat)
+        self.assertEqual(flat.count('file_server { status 503 }'), 3)
+        errors = flat[flat.index('handle_errors 502 503 504 {'):]
+        self.assertIn('@error_update path /_update/*', errors)
+        self.assertIn('respond `{"ready":false}` 503', errors)
+        self.assertIn('@error_navigation { method GET HEAD header Accept *text/html* }', errors)
+        self.assertIn('Cache-Control no-store', errors)
+
 
 class ComposeInvariantTests(SimpleTestCase):
     def setUp(self):
@@ -242,6 +325,80 @@ class ComposeInvariantTests(SimpleTestCase):
         self.assertEqual(caddyfile['target'], '/etc/caddy/Caddyfile')
         self.assertTrue(caddyfile['read_only'])
 
+    def binds(self, service):
+        return {v['target']: v for v in service['volumes'] if isinstance(v, dict)}
+
+    def test_update_mounts_are_read_only_binds_with_safe_defaults(self):
+        expected = {
+            'app': {
+                '/run/versus-update': '${VERSUS_UPDATE_HOST_STATE_DIR:-./deployment/state}',
+                '/run/versus-update-ssh': '${VERSUS_UPDATE_SECRETS_DIR:-./deployment/credentials}',
+            },
+            'gateway': {
+                '/srv/versus-update/assets': '${VERSUS_UPDATE_ASSETS_DIR:-./deployment/public}',
+                '/srv/versus-update/state': '${VERSUS_UPDATE_HOST_STATE_DIR:-./deployment/state}',
+            },
+        }
+        for name, mounts in expected.items():
+            binds = self.binds(self.compose['services'][name])
+            for target, source in mounts.items():
+                with self.subTest(service=name, target=target):
+                    bind = binds[target]
+                    self.assertEqual(bind['type'], 'bind')
+                    self.assertEqual(bind['source'], source)
+                    self.assertTrue(bind['read_only'])
+                    self.assertFalse(bind['bind']['create_host_path'])
+        # Default sources are tracked, empty placeholders (fresh checkout runs).
+        for path in ('deployment/state', 'deployment/credentials', 'deployment/public'):
+            self.assertTrue((BASE_DIR / path).is_dir(), path)
+        # The gateway never sees credentials; the app never gets the assets.
+        self.assertNotIn('/run/versus-update-ssh', self.binds(self.gateway))
+        for service in (self.app, self.gateway):
+            for volume in service['volumes']:
+                source = volume['source'] if isinstance(volume, dict) else volume
+                self.assertNotIn('docker.sock', source)
+                self.assertNotIn('private', source)
+
+    def test_exact_mount_sets(self):
+        self.assertEqual(
+            [v if isinstance(v, str) else v['target'] for v in self.app['volumes']],
+            ['app_data:/app/db', '/music', '/app/config.json',
+             '/run/versus-update', '/run/versus-update-ssh'],
+        )
+        self.assertEqual(
+            [v if isinstance(v, str) else v['target'] for v in self.gateway['volumes']],
+            ['/etc/caddy/Caddyfile', '/srv/versus-update/assets',
+             '/srv/versus-update/state', 'caddy_data:/data', 'caddy_config:/config'],
+        )
+
+    def test_update_feature_disabled_by_default(self):
+        env = self.app['environment']
+        self.assertEqual(env['VERSUS_UPDATE_ENABLED'], '${VERSUS_UPDATE_ENABLED:-false}')
+        # An empty state dir keeps the write gate off until the host initialises it.
+        self.assertEqual(env['VERSUS_UPDATE_STATE_DIR'], '${VERSUS_UPDATE_STATE_DIR:-}')
+        self.assertEqual(env['VERSUS_UPDATE_SSH_KEY_FILE'], '/run/versus-update-ssh/id_ed25519')
+        self.assertEqual(env['VERSUS_UPDATE_KNOWN_HOSTS_FILE'], '/run/versus-update-ssh/known_hosts')
+        self.assertEqual(env['VERSUS_UPDATE_GITHUB_TOKEN_FILE'], '${VERSUS_UPDATE_GITHUB_TOKEN_FILE:-}')
+        # The image's APP_COMMIT must not be overridden at runtime.
+        self.assertNotIn('APP_COMMIT', env)
+        self.assertEqual(self.app['build'], {'context': '.', 'args': {'APP_COMMIT': '${APP_COMMIT:-}'}})
+
+    def test_app_image_is_pinned_by_the_update_helper(self):
+        # The host helper writes VERSUS_APP_IMAGE=versus-update:<commit>-<op> into .env after a
+        # healthy update so a plain `compose up --no-build` keeps that image.
+        self.assertEqual(self.app['image'], '${VERSUS_APP_IMAGE:-versus-app}')
+        self.assertNotIn('VERSUS_APP_IMAGE', self.app['environment'])
+        self.assertEqual(self.app['restart'], 'unless-stopped')
+
+    def test_placeholders_are_empty_and_ignored(self):
+        for path in ('deployment/state', 'deployment/credentials'):
+            tracked = sorted(p.name for p in (BASE_DIR / path).iterdir() if p.name != '.DS_Store')
+            self.assertEqual(tracked, ['.gitkeep'], path)
+        lines = read('.gitignore').splitlines()
+        for line in ('deployment/state/*', '!deployment/state/.gitkeep',
+                     'deployment/credentials/*', '!deployment/credentials/.gitkeep'):
+            self.assertIn(line, lines)
+
     def test_logs_are_rotated(self):
         for service in (self.app, self.gateway):
             self.assertEqual(service['logging']['driver'], 'json-file')
@@ -257,6 +414,26 @@ class ImageInvariantTests(SimpleTestCase):
         self.assertIn('"--bind", "0.0.0.0:8000"', text)
         self.assertIn('COPY config.docker.json ./config.json', text)
         self.assertNotRegex(text, r'COPY \. ')
+
+    def test_dockerfile_update_wiring(self):
+        text = read('Dockerfile')
+        self.assertIn("ARG APP_COMMIT=''", text)
+        self.assertIn('APP_COMMIT=${APP_COMMIT}', text)
+        self.assertIn('org.opencontainers.image.revision="${APP_COMMIT}"', text)
+        self.assertLess(text.index('ARG APP_COMMIT'), text.index('ENV '))
+        # SSH client only, no recommends, no apt cache, installed before USER.
+        self.assertIn('apt-get install --no-install-recommends -y openssh-client', text)
+        self.assertIn('rm -rf /var/lib/apt/lists/*', text)
+        self.assertNotRegex(text, r'openssh-server|\bsudo\b|docker\.io|docker-ce|docker\.sock')
+        self.assertLess(text.index('openssh-client'), text.index('USER versus'))
+        # Only the shared protocol enters the image, never the host helper.
+        self.assertIn('COPY deployment/__init__.py deployment/protocol.py ./deployment/', text)
+        self.assertNotRegex(text, r'COPY deployment/(?!__init__\.py deployment/protocol\.py)')
+
+    def test_dockerignore_admits_only_the_protocol(self):
+        lines = read('.dockerignore').splitlines()
+        admitted = [line for line in lines if line.startswith('!deployment')]
+        self.assertEqual(admitted, ['!deployment/__init__.py', '!deployment/protocol.py'])
 
     def test_dockerignore_excludes_secrets_and_data(self):
         lines = read('.dockerignore').splitlines()
@@ -280,3 +457,7 @@ class ImageInvariantTests(SimpleTestCase):
             self.assertEqual(values[name], '', name)
         self.assertEqual(values['GATEWAY_BIND_IP'], '127.0.0.1')
         self.assertEqual(values['DJANGO_HSTS_SECONDS'], '0')
+        self.assertEqual(values['VERSUS_UPDATE_ENABLED'], 'false')
+        for name in ('VERSUS_UPDATE_STATE_DIR', 'VERSUS_UPDATE_SSH_HOST',
+                     'VERSUS_UPDATE_SSH_USER', 'VERSUS_UPDATE_GITHUB_TOKEN_FILE', 'VERSUS_APP_IMAGE'):
+            self.assertEqual(values[name], '', name)

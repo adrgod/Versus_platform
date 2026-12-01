@@ -72,6 +72,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # Update write gate: must run before sessions, auth and axes touch the DB.
+    'versus_site.update.middleware.AdmissionMiddleware',
     'versus_site.security.TrustedProxyMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
@@ -176,6 +178,21 @@ USE_TZ = True
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Admin-triggered NAS update; validated in versus_site/update/config.py.
+# Disabled unless explicitly enabled and fully configured.
+VERSUS_UPDATE_ENABLED = security.env_bool(os.environ, 'VERSUS_UPDATE_ENABLED')
+VERSUS_UPDATE_SSH_HOST = os.environ.get('VERSUS_UPDATE_SSH_HOST', '')
+try:
+    VERSUS_UPDATE_SSH_PORT = int(os.environ.get('VERSUS_UPDATE_SSH_PORT', '22'))
+except ValueError:
+    VERSUS_UPDATE_SSH_PORT = 0  # reported as a configuration problem
+VERSUS_UPDATE_SSH_USER = os.environ.get('VERSUS_UPDATE_SSH_USER', '')
+VERSUS_UPDATE_SSH_KEY_FILE = os.environ.get('VERSUS_UPDATE_SSH_KEY_FILE', '')
+VERSUS_UPDATE_KNOWN_HOSTS_FILE = os.environ.get('VERSUS_UPDATE_KNOWN_HOSTS_FILE', '')
+VERSUS_UPDATE_GITHUB_TOKEN_FILE = os.environ.get('VERSUS_UPDATE_GITHUB_TOKEN_FILE', '')
+VERSUS_UPDATE_STATE_DIR = os.environ.get('VERSUS_UPDATE_STATE_DIR', '')
+VERSUS_APP_COMMIT = os.environ.get('APP_COMMIT', '')
 
 LOGIN_URL = '/accounts/login/'
 LOGIN_REDIRECT_URL = '/'

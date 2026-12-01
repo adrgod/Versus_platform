@@ -2,7 +2,15 @@ name: versus
 
 services:
   app:
-    build: .
+    # After a healthy update the NAS helper sets VERSUS_APP_IMAGE in .env to its
+    # unique local tag versus-update:<commit>-<operation> (image id verified);
+    # afterwards only `docker compose up -d --no-build`, never `docker compose
+    # build` (it would overwrite that tag with a build of this checkout).
+    image: ${VERSUS_APP_IMAGE:-versus-app}
+    build:
+      context: .
+      args:
+        APP_COMMIT: ${APP_COMMIT:-}
     restart: unless-stopped
     environment:
       DJANGO_DEBUG: "false"
@@ -15,6 +23,17 @@ services:
       DJANGO_DB_PATH: /app/db/db.sqlite3
       DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Admin-triggered NAS update: off until the host helper is bootstrapped.
+      # Leave VERSUS_UPDATE_STATE_DIR empty until the host has created
+      # admission.lock there, otherwise every write is refused (fail closed).
+      VERSUS_UPDATE_ENABLED: ${VERSUS_UPDATE_ENABLED:-false}
+      VERSUS_UPDATE_SSH_HOST: ${VERSUS_UPDATE_SSH_HOST:-}
+      VERSUS_UPDATE_SSH_PORT: ${VERSUS_UPDATE_SSH_PORT:-22}
+      VERSUS_UPDATE_SSH_USER: ${VERSUS_UPDATE_SSH_USER:-}
+      VERSUS_UPDATE_SSH_KEY_FILE: /run/versus-update-ssh/id_ed25519
+      VERSUS_UPDATE_KNOWN_HOSTS_FILE: /run/versus-update-ssh/known_hosts
+      VERSUS_UPDATE_GITHUB_TOKEN_FILE: ${VERSUS_UPDATE_GITHUB_TOKEN_FILE:-}
+      VERSUS_UPDATE_STATE_DIR: ${VERSUS_UPDATE_STATE_DIR:-}
     volumes:
       - app_data:/app/db
       - type: bind
@@ -26,6 +45,21 @@ services:
       - type: bind
         source: ${MUSIC_CONFIG:-./config.docker.json}
         target: /app/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # Host-owned update state (status, target, admission lock); never writable.
+      - type: bind
+        source: ${VERSUS_UPDATE_HOST_STATE_DIR:-./deployment/state}
+        target: /run/versus-update
+        read_only: true
+        bind:
+          create_host_path: false
+      # App-only SSH key + pinned host key (+ optional read-only GitHub token).
+      # Never the host helper's own token or private_dir.
+      - type: bind
+        source: ${VERSUS_UPDATE_SECRETS_DIR:-./deployment/credentials}
+        target: /run/versus-update-ssh
         read_only: true
         bind:
           create_host_path: false
@@ -52,6 +86,21 @@ services:
       - type: bind
         source: ${CADDY_CONFIG:-./Caddyfile.local}
         target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      # Maintenance page assets, from the trusted install, not the app image.
+      - type: bind
+        source: ${VERSUS_UPDATE_ASSETS_DIR:-./deployment/public}
+        target: /srv/versus-update/assets
+        read_only: true
+        bind:
+          create_host_path: false
+      # Same host state directory; Caddy serves only status.json and checks
+      # the maintenance flag. Empty by default, so no gate and no status.
+      - type: bind
+        source: ${VERSUS_UPDATE_HOST_STATE_DIR:-./deployment/state}
+        target: /srv/versus-update/state
         read_only: true
         bind:
           create_host_path: false

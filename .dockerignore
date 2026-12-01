@@ -13,6 +13,9 @@
 !templates/**
 !static/
 !static/**
+# Protocol only: never the host helper, its config, state or credentials.
+!deployment/__init__.py
+!deployment/protocol.py
 **/__pycache__/
 **/*.py[cod]
 **/.DS_Store

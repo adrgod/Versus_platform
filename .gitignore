@@ -20,4 +20,10 @@ config.json
 .env
 .env.*
 !.env.example
+# Update wiring: only the empty placeholders are tracked, never state or keys.
+deployment/state/*
+!deployment/state/.gitkeep
+deployment/credentials/*
+!deployment/credentials/.gitkeep
+deployment/versus-update.json
 staticfiles/

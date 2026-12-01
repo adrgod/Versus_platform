@@ -16,6 +16,8 @@ from pathlib import Path
 from django.db import connection
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TPOS, TPUB, TRCK
 
+from versus_site.update import admission
+
 from library import repository
 from library.models import Track
 from library.services.files_scanner import batch_date_from_path, derived_tags, find_cover_image
@@ -168,12 +170,19 @@ def start_batch_write(day):
         current = _jobs.get(day)
         if current and current.running:
             return False
-        job = _jobs[day] = BatchWriteJob(day=day)
-    threading.Thread(target=_run, args=(job,), name=f"tag-write-{day:%Y%m%d}", daemon=True).start()
+        # The worker owns this update-gate admission for its whole lifetime.
+        gate = admission.acquire()
+        try:
+            job = BatchWriteJob(day=day)
+            threading.Thread(target=_run, args=(job, gate), name=f"tag-write-{day:%Y%m%d}", daemon=True).start()
+        except BaseException:
+            admission.release(gate)
+            raise
+        _jobs[day] = job
     return True
 
 
-def _run(job):
+def _run(job, gate=None):
     rows = []
     try:
         files = batch_files(job.day)
@@ -199,6 +208,7 @@ def _run(job):
         job.error = str(error)
     finally:
         job.running = False
+        admission.release(gate)
         connection.close()  # this thread's own database connection
 
 

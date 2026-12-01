@@ -1,0 +1,83 @@
+{% extends "admin/base_site.html" %}
+{% block extrastyle %}{{ block.super }}
+<style>
+  .versus-update { max-width: 880px; }
+  .versus-update .table-wrap { overflow-x: auto; }
+  .versus-update table { width: 100%; }
+  .versus-update code { word-break: break-all; }
+  .versus-update .warning-box { padding: 12px 16px; margin: 12px 0; border-left: 4px solid var(--message-warning-bg, #ffc); background: var(--darkened-bg, #f8f8f8); }
+  .versus-update label[for="id_password"] { display: block; margin: 12px 0 4px; font-weight: 600; }
+  .versus-update input[type="password"] { width: min(100%, 320px); box-sizing: border-box; }
+</style>
+{% endblock %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Home</a> &rsaquo; Update application</div>{% endblock %}
+{% block content %}
+<div id="content-main" class="versus-update">
+  <p>Repository: <code>{{ repository }}</code>. Current version: {% if current_commit %}<code>{{ current_commit }}</code>{% else %}unknown (APP_COMMIT not set){% endif %}</p>
+
+  {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+
+  {% if not config.ready %}
+    <div class="module" role="status">
+      <h2>Updates are not available</h2>
+      <ul>{% for problem in config.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+      <p>See the README section on NAS update setup. No release is listed until setup is complete.</p>
+    </div>
+  {% else %}
+    {% if state_problem %}
+      <p class="errornote" role="alert">{{ state_problem }}{% if status_link %} <a href="{{ status_link }}">View update status</a>.{% endif %}</p>
+    {% elif status %}
+      <p>Last update <code>{{ status.operation_id }}</code>: {{ status.phase }}{% if status.error_code %} ({{ status.error_code }}){% endif %}, updated {{ status.updated_at }}. <a href="{{ status_link }}">Details</a></p>
+    {% endif %}
+
+    {% if unknown_operation %}
+      <div class="warning-box" role="alert">
+        <p><strong>The NAS did not confirm the request in time.</strong> It may still have started. Do not submit again; check <a href="{{ unknown_link }}">the status of operation {{ unknown_operation }}</a>.</p>
+      </div>
+    {% endif %}
+
+    {% if listed %}
+      <h2>Choose a release</h2>
+      {% if releases %}
+        <div class="table-wrap"><table>
+          <thead><tr><th scope="col">Release</th><th scope="col">Name</th><th scope="col">Published</th><th scope="col"></th></tr></thead>
+          <tbody>
+          {% for release in releases %}
+            <tr>
+              <td><code>{{ release.tag }}</code></td>
+              <td>{% if release.html_url %}<a href="{{ release.html_url }}" rel="noopener noreferrer">{{ release.name|default:release.tag }}</a>{% else %}{{ release.name|default:release.tag }}{% endif %}</td>
+              <td>{{ release.published_at }}</td>
+              <td><a class="button" href="?release={{ release.id }}">Review</a></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table></div>
+      {% else %}
+        <p>No published stable releases (tags like <code>v1.2.3</code>) were found.</p>
+      {% endif %}
+    {% endif %}
+
+    {% if selected %}
+      <h2>Confirm update to {{ selected.tag }}</h2>
+      <p>Release <code>{{ selected.tag }}</code> resolves to commit <code>{{ commit }}</code>. The NAS checks this again before building.</p>
+      {% if is_current %}
+        <p role="status">This release is already running. Nothing to update.</p>
+      {% else %}
+        <div class="warning-box" role="note">
+          <p><strong>The application will be unavailable during the update.</strong> Playback and editing pause, database migrations may run, and a database backup is taken first. If a migration fails the site stays in maintenance until recovered manually.</p>
+        </div>
+        <form method="post" action="{% url 'versus-update' %}">
+          {% csrf_token %}
+          <input type="hidden" name="selection" value="{{ selection_token }}">
+          <label for="id_password">Confirm your password</label>
+          <input id="id_password" type="password" name="password" autocomplete="current-password" required>
+          <div class="submit-row"><input type="submit" class="default" value="Start update"{% if state_problem %} disabled{% endif %}></div>
+        </form>
+      {% endif %}
+      <p><a href="{% url 'versus-update' %}">Choose a different release</a></p>
+    {% elif not listed %}
+      <p><a href="{% url 'versus-update' %}">Choose a release</a></p>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

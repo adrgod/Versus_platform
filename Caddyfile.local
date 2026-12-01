@@ -7,15 +7,186 @@ https://{$MUSIC_HOST} {
 	log {
 		output stdout
 	}
-	tls internal
 	request_body {
 		max_size 1MB
 	}
+	tls internal
 	header -Server
-	reverse_proxy app:8000 {
-		header_up X-Forwarded-For {http.request.remote.host}
-		header_up X-Forwarded-Proto {http.request.scheme}
-		header_up -X-Real-IP
-		header_up -Forwarded
+
+	# NAS update status (see deployment/protocol.py). Served by Caddy alone so
+	# the page survives the app being stopped, rebuilt or replaced. Assets come
+	# from deployment/public and host state is mounted read-only; only the exact
+	# names below are ever served, never a directory listing or another state
+	# file (target.json, admission.lock, maintenance stay private).
+	@update_area {
+		path /_update /_update/*
+		not {
+			path /_update/ready
+			method GET HEAD
+		}
+	}
+	@update_write not method GET HEAD
+	@update_page path /_update /_update/
+	@update_css path /_update/maintenance.css
+	@update_js path /_update/maintenance.js
+	@update_status_file {
+		path /_update/status.json
+		file {
+			root /srv/versus-update/state
+			try_files /status.json
+		}
+	}
+	@update_status path /_update/status.json
+	# Host-owned flag: present while the app must not serve or accept writes.
+	# The readiness probe (GET/HEAD only) still reaches the new app version.
+	@maintenance {
+		file {
+			root /srv/versus-update/state
+			try_files /maintenance
+		}
+		not {
+			path /_update/ready
+			method GET HEAD
+		}
+	}
+	@maintenance_read method GET HEAD
+
+	# Explicit order: status area, then the maintenance gate, then the app.
+	route {
+		handle @update_area {
+			route {
+				header {
+					Cache-Control no-store
+					X-Content-Type-Options nosniff
+					Referrer-Policy no-referrer
+					Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+				}
+				handle @update_write {
+					header Allow "GET, HEAD"
+					header Content-Type application/json
+					respond `{"error":"method_not_allowed"}` 405
+				}
+				handle @update_page {
+					root * /srv/versus-update/assets
+					rewrite * /maintenance.html
+					file_server
+				}
+				handle @update_css {
+					root * /srv/versus-update/assets
+					rewrite * /maintenance.css
+					file_server
+				}
+				handle @update_js {
+					root * /srv/versus-update/assets
+					rewrite * /maintenance.js
+					file_server
+				}
+				handle @update_status_file {
+					root * /srv/versus-update/state
+					rewrite * /status.json
+					header Content-Type application/json
+					file_server
+				}
+				handle @update_status {
+					header Content-Type application/json
+					respond `{"error":"status_unavailable"}` 404
+				}
+				handle {
+					header Content-Type application/json
+					respond `{"error":"not_found"}` 404
+				}
+			}
+		}
+		handle @maintenance {
+			route {
+				header {
+					Cache-Control no-store
+					Retry-After 30
+					X-Content-Type-Options nosniff
+					Referrer-Policy no-referrer
+				}
+				handle @maintenance_read {
+					root * /srv/versus-update/assets
+					rewrite * /maintenance.html
+					header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+					file_server {
+						status 503
+					}
+				}
+				handle {
+					header Content-Type application/json
+					respond `{"error":"maintenance","status_url":"/_update/"}` 503
+				}
+			}
+		}
+		handle {
+			reverse_proxy app:8000 {
+				# Trust the connecting socket, never client-supplied forwarding headers.
+				header_up X-Forwarded-For {http.request.remote.host}
+				header_up X-Forwarded-Proto {http.request.scheme}
+				header_up -X-Real-IP
+				header_up -Forwarded
+
+				# App stopped or restarting mid-update: page navigations get the
+				# status page instead of a blank error; API calls keep the error.
+				@upstream_unavailable status 502 503 504
+				handle_response @upstream_unavailable {
+					@upstream_navigation {
+						method GET HEAD
+						header Accept *text/html*
+						not path /_update/*
+					}
+					handle @upstream_navigation {
+						root * /srv/versus-update/assets
+						rewrite * /maintenance.html
+						header {
+							Cache-Control no-store
+							Retry-After 30
+							X-Content-Type-Options nosniff
+							Referrer-Policy no-referrer
+							Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+						}
+						file_server {
+							status 503
+						}
+					}
+					handle {
+						copy_response_headers
+						copy_response
+					}
+				}
+			}
+		}
+	}
+
+	# Upstream unreachable (dial or timeout errors never reach handle_response).
+	handle_errors 502 503 504 {
+		@error_update path /_update/*
+		@error_navigation {
+			method GET HEAD
+			header Accept *text/html*
+		}
+		header {
+			Cache-Control no-store
+			Retry-After 30
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		handle @error_update {
+			header Content-Type application/json
+			respond `{"ready":false}` 503
+		}
+		handle @error_navigation {
+			root * /srv/versus-update/assets
+			rewrite * /maintenance.html
+			header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			file_server {
+				status 503
+			}
+		}
+		handle {
+			header Content-Type application/json
+			respond `{"error":"unavailable","status_url":"/_update/"}` 503
+		}
 	}
 }
