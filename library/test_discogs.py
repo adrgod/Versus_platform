@@ -3,6 +3,7 @@ from django.test import TestCase
 from .models import Album, DiscogsAlbum, EnrichmentStatus
 from .services import discogs
 from .services.importer import import_records
+from library.testing import make_editor
 
 RELEASE = {
     "id": 555, "title": "Bonded by Blood", "year": 1985, "uri": "https://www.discogs.com/release/555-Exodus-Bonded-By-Blood",
@@ -116,7 +117,7 @@ class PageTests(TestCase):
     def setUp(self):
         from django.contrib.auth import get_user_model
         import_records([record()])
-        self.client.force_login(get_user_model().objects.create_user("tester", password="x"))
+        self.client.force_login(make_editor(get_user_model().objects.create_user("tester", password="x")))
 
     def test_pages_show_the_discogs_button_and_start_needs_a_token(self):
         from django.urls import reverse
@@ -134,7 +135,7 @@ class FlagAndMatchedOnTests(TestCase):
     def setUp(self):
         from django.contrib.auth import get_user_model
         import_records([record()])
-        self.client.force_login(get_user_model().objects.create_user("tester2", password="x"))
+        self.client.force_login(make_editor(get_user_model().objects.create_user("tester2", password="x")))
         self.album = Album.objects.get()
 
     def test_flag_codes(self):
@@ -151,11 +152,11 @@ class FlagAndMatchedOnTests(TestCase):
         page = self.client.get(reverse("library:album-detail", args=(self.album.pk,)))
         for name in ("Lookup MusicBrainz", "Lookup MetalArchives", "Lookup Discogs"):
             self.assertContains(page, name)
-        self.assertContains(page, 'class="service-logo"', count=3)
-        self.assertContains(page, "Matched on")
+        self.assertContains(page, 'class="service-logo"', count=4)
+        self.assertNotContains(page, "Matched on")
         self.assertContains(page, "https://musicbrainz.org/release-group/abc-123")
         self.assertContains(page, "https://www.metal-archives.com/albums/X/Y/1")
-        self.assertContains(page, "Searched, no match on Discogs")
+        self.assertNotContains(page, "discogs.com/release")
 
     def test_country_shows_a_flag(self):
         from django.urls import reverse

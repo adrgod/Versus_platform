@@ -20,25 +20,42 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
+from versus_site import security
+
 # SECURITY WARNING: keep the secret key used in production secret!
+# The fallback key is for local development only; validate_secret() rejects it
+# whenever DEBUG is false.
 SECRET_KEY = os.environ.get(
     'DJANGO_SECRET_KEY',
     'django-insecure-p355zva_7(ik8t@z6xmj$3fgp&u2+9pu&e!^$r#p0rsrs4hb*5',
 )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DJANGO_DEBUG', 'true').lower() == 'true'
+DEBUG = security.env_bool(os.environ, 'DJANGO_DEBUG', default=True)
+security.validate_secret(SECRET_KEY, DEBUG)
 
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]').split(',')
-    if host.strip()
-]
-CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',')
-    if origin.strip()
-]
+ALLOWED_HOSTS = security.env_list(os.environ, 'DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]')
+CSRF_TRUSTED_ORIGINS = security.env_list(os.environ, 'DJANGO_CSRF_TRUSTED_ORIGINS')
+
+# Production HTTPS mode; see versus_site/security.py for the full contract.
+VERSUS_HTTPS = security.env_bool(os.environ, 'DJANGO_HTTPS')
+if VERSUS_HTTPS:
+    security.validate_https(
+        DEBUG, 'DJANGO_ALLOWED_HOSTS' in os.environ, ALLOWED_HOSTS, CSRF_TRUSTED_ORIGINS
+    )
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = security.env_hsts_seconds(os.environ)
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+    SECURE_HSTS_PRELOAD = False
+
+# Only for an app reachable exclusively through a single Caddy reverse proxy.
+VERSUS_TRUST_PROXY = security.env_bool(os.environ, 'DJANGO_TRUST_PROXY')
+if VERSUS_TRUST_PROXY:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = False
+USE_X_FORWARDED_PORT = False
 
 
 # Application definition
@@ -50,17 +67,22 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'library.apps.LibraryConfig'
+    'library.apps.LibraryConfig',
+    'axes',
 ]
 
 MIDDLEWARE = [
+    'versus_site.security.TrustedProxyMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Must be last so it can turn lockout signals into the 429 response.
+    'axes.middleware.AxesMiddleware',
 ]
 
 ROOT_URLCONF = 'versus_site.urls'
@@ -90,9 +112,31 @@ WSGI_APPLICATION = 'versus_site.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'NAME': os.environ.get('DJANGO_DB_PATH', BASE_DIR / 'db.sqlite3'),
     }
 }
+
+
+AUTHENTICATION_BACKENDS = [
+    # Must be first: blocks locked-out clients before credentials are checked.
+    'axes.backends.AxesStandaloneBackend',
+    'django.contrib.auth.backends.ModelBackend',
+]
+
+# Failed-login throttling (django-axes, database-backed). Policy is documented
+# in versus_site/security.py.
+AXES_ENABLED = True
+AXES_HANDLER = 'axes.handlers.database.AxesDatabaseHandler'
+AXES_FAILURE_LIMIT = security.LOGIN_FAILURE_LIMIT
+AXES_COOLOFF_TIME = security.LOGIN_COOLOFF
+AXES_LOCKOUT_PARAMETERS = ['ip_address', 'username']
+AXES_RESET_ON_SUCCESS = True
+AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False
+AXES_CLIENT_IP_CALLABLE = 'versus_site.security.client_ip'
+AXES_LOCKOUT_CALLABLE = 'versus_site.security.lockout_response'
+AXES_USERNAME_CALLABLE = None
+AXES_ONLY_ADMIN_SITE = False
+AXES_NEVER_LOCKOUT_GET = True
 
 
 # Password validation
@@ -131,6 +175,7 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 LOGIN_URL = '/accounts/login/'
 LOGIN_REDIRECT_URL = '/'
@@ -140,8 +185,18 @@ LOGOUT_REDIRECT_URL = '/accounts/login/'
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+# The app sends no email: password reset is not routed (see versus_site/urls.py)
+# and no SMTP service exists. Local DEBUG keeps the console backend for
+# convenience; every other mode configures no mailer at all, so nothing can
+# silently "send" mail to a log in production.
+if DEBUG:
+    MAILERS = {
+        'default': {
+            'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        },
+    }
+else:
+    MAILERS = {}
+    # mail.W001 only reports that MAILERS is empty, which is the deliberate
+    # configuration above; no route or feature depends on sending email.
+    SILENCED_SYSTEM_CHECKS = ['mail.W001']

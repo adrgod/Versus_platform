@@ -7,12 +7,13 @@ from django.test import TestCase
 from django.urls import reverse
 
 from library import repository
+from library.testing import make_editor
 
 
 class DriveRootsTests(TestCase):
     def setUp(self):
         self.d, self.e = (Path(tempfile.mkdtemp()).resolve() for _ in range(2))
-        self.client.force_login(get_user_model().objects.create_user("tester", password="x"))
+        self.client.force_login(make_editor(get_user_model().objects.create_user("tester", password="x")))
 
     def test_filesystem_root_means_every_drive_on_windows(self):
         config = {"source_data_folder": str(self.d), "allowed_library_roots": ["/"]}

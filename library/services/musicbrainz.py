@@ -33,7 +33,7 @@ class MusicBrainzClient(CachedJsonClient):
         return data.get("artists", [])
 
     def artist(self, mbid):
-        return self.get(f"artist/{mbid}", inc="aliases+genres+tags+ratings+artist-rels")
+        return self.get(f"artist/{mbid}", inc="aliases+genres+tags+ratings+artist-rels+url-rels")
 
     def release_groups(self, artist_mbid, max_items=500):
         """Every release group credited to the artist (albums, EPs, singles, live...)."""
@@ -68,3 +68,9 @@ class MusicBrainzClient(CachedJsonClient):
         if not hasattr(self, "_cover_client"):
             self._cover_client = CoverArtClient(user_agent=self.user_agent)
         return self._cover_client.front_cover(release_group_mbid)
+
+    def artist_photo(self, relations, artist_name, rejected=()):
+        """A picture of the artist (Wikipedia/Wikidata via MusicBrainz's links, then Deezer), or None."""
+        from library.services.artist_photo import find_photo
+
+        return find_photo(relations, artist_name, self.user_agent, rejected)

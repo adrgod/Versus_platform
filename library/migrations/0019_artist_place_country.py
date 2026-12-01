@@ -3,13 +3,6 @@
 from django.db import migrations, models
 
 
-def resolve_everything(apps, schema_editor):
-    """Give every artist its country and, where the tag held a city, the city."""
-    from library.services import resolver
-
-    resolver.resolve_all()
-
-
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -32,5 +25,5 @@ class Migration(migrations.Migration):
             name='resolved_place',
             field=models.CharField(blank=True, max_length=150),
         ),
-        migrations.RunPython(resolve_everything, migrations.RunPython.noop),
+        # the resolve step moved to 0020: it must run once every Artist column exists
     ]

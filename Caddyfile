@@ -1,0 +1,20 @@
+{
+	admin off
+}
+
+https://{$MUSIC_HOST} {
+	log {
+		output stdout
+	}
+	request_body {
+		max_size 1MB
+	}
+	header -Server
+	reverse_proxy app:8000 {
+		# Trust the connecting socket, never client-supplied forwarding headers.
+		header_up X-Forwarded-For {http.request.remote.host}
+		header_up X-Forwarded-Proto {http.request.scheme}
+		header_up -X-Real-IP
+		header_up -Forwarded
+	}
+}

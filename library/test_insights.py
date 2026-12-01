@@ -14,6 +14,7 @@ from .models import (
 )
 from .services import album_notes, explorer, insights, lyrics
 from .services.importer import import_records
+from library.testing import make_editor
 
 NOTES = """Iron Roots - Rust and Bone
 Release date: 29 March 1982
@@ -205,7 +206,7 @@ class ExtractionTests(InsightTestCase):
     def test_include_checkbox_is_saved_and_survives_a_reread(self):
         self.run_extraction()
         document = AlbumDocument.objects.first()
-        user = get_user_model().objects.create_user("lister", password="x")
+        user = make_editor(get_user_model().objects.create_user("lister", password="x"))
         client = Client()
         client.force_login(user)
         reply = client.post(reverse("library:document-include", args=[document.pk]),
@@ -224,7 +225,7 @@ class ExtractionTests(InsightTestCase):
         self.run_extraction()
         document = AlbumDocument.objects.get(file_path__endswith="notes.txt")
         client = Client()
-        client.force_login(get_user_model().objects.create_user("namer", password="x"))
+        client.force_login(make_editor(get_user_model().objects.create_user("namer", password="x")))
         url = reverse("library:document-include", args=[document.pk])
         reply = client.post(url, data='{"title": "Band bio", "kind": "bio"}', content_type="application/json")
         self.assertEqual(reply.json()["kind"], "bio")
@@ -277,7 +278,7 @@ class ExtractionTests(InsightTestCase):
 
     def test_pages_show_notes_lyrics_and_history(self):
         self.run_extraction()
-        user = get_user_model().objects.create_user(username="notes", password="not-a-real-password")
+        user = make_editor(get_user_model().objects.create_user(username="notes", password="not-a-real-password"))
         client = Client(HTTP_HOST="localhost")
         client.force_login(user)
         album_page = client.get(reverse("library:album-detail", args=(self.album.pk,)))
@@ -300,7 +301,7 @@ class ExtractionTests(InsightTestCase):
         failed_album = Album.objects.create(artist=self.album.artist, album_name="Failed album")
         AlbumInsight.objects.create(album=failed_album, status=EnrichmentStatus.ERROR, note="model crashed")
 
-        user = get_user_model().objects.create_user(username="lookup", password="not-a-real-password")
+        user = make_editor(get_user_model().objects.create_user(username="lookup", password="not-a-real-password"))
         client = Client(HTTP_HOST="localhost")
         client.force_login(user)
         response = client.get(reverse("library:enrichment"))
@@ -311,7 +312,7 @@ class ExtractionTests(InsightTestCase):
         self.assertContains(response, "s LLM time")
 
     def test_running_model_is_animated_on_lookup_page(self):
-        user = get_user_model().objects.create_user(username="running-model", password="not-a-real-password")
+        user = make_editor(get_user_model().objects.create_user(username="running-model", password="not-a-real-password"))
         client = Client(HTTP_HOST="localhost")
         client.force_login(user)
         job = SimpleNamespace(

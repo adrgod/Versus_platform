@@ -13,6 +13,7 @@ from library.models import Album, Track
 from library.services import tag_writer
 from library.services.files_scanner import derived_tags, parse_track_filename
 from library.services.importer import import_records
+from library.testing import make_editor
 
 MP3_FRAME = bytes([0xFF, 0xFB, 0x90, 0x00]) + bytes(413)
 
@@ -136,7 +137,7 @@ class TagWriterTests(TestCase):
 
     def test_batch_pages(self):
         self.import_track()
-        user = get_user_model().objects.create_user(username="u", password="x")
+        user = make_editor(get_user_model().objects.create_user(username="u", password="x"))
         client = Client(HTTP_HOST="localhost")
         client.force_login(user)
 

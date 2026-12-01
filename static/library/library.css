@@ -1024,3 +1024,25 @@ tr:hover .row-arrow { color: var(--accent-text) !important; }
 
 .icon-button:disabled, .icon-button:disabled:hover { opacity: .35; cursor: not-allowed; background: transparent; color: var(--dock-muted); }
 .icon-button[data-player-action="play"]:disabled, .icon-button[data-player-action="play"]:disabled:hover { color: var(--dock-muted); background: rgba(255, 255, 255, .22); }
+
+.page-heading.has-photo { justify-content: flex-start; align-items: center; gap: 24px; }
+.artist-photo { width: 132px; height: 132px; flex: none; object-fit: cover; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); background: var(--surface-muted); }
+@media (max-width: 560px) { .artist-photo { width: 88px; height: 88px; } .page-heading.has-photo { gap: 16px; } }
+
+.artist-photo-box { margin: 0; flex: none; display: grid; justify-items: center; gap: 6px; }
+.artist-photo-box form { margin: 0; }
+.artist-photo-box .link-button { font-size: 12px; }
+
+.source-links { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+.fact-source { flex-wrap: wrap; }
+
+.artist-cell { display: flex; align-items: center; gap: 14px; color: inherit; text-decoration: none; }
+.artist-thumb { width: var(--thumb, 72px); height: var(--thumb, 72px); flex: none; object-fit: cover; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-muted); }
+.artist-thumb-empty { display: grid; place-items: center; color: var(--muted); font-size: 24px; font-weight: 600; }
+#artist-table[data-size="medium"] { --thumb: 120px; }
+#artist-table[data-size="big"] { --thumb: 180px; }
+.size-picker { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.size-picker span { margin-right: 6px; }
+.size-picker button { padding: 4px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.size-picker button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+@media (max-width: 560px) { .artist-thumb { width: calc(var(--thumb, 72px) * 0.7); height: calc(var(--thumb, 72px) * 0.7); } }

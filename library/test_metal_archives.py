@@ -165,9 +165,24 @@ class LookupTests(TestCase):
         class Blocked(FakeMetalArchives):
             def search_albums(self, band_name, title):
                 raise ma.MetalArchivesError("Metal Archives answered 403")
+
+            def search_bands(self, name):
+                raise ma.MetalArchivesError("Metal Archives answered 403")
         stats = ma.run(client=Blocked())
         self.assertEqual(len(stats.errors), 2)
         self.assertEqual(MetalArchivesArtist.objects.filter(status=EnrichmentStatus.ERROR).count(), 2)
+
+    def test_a_refused_album_search_falls_back_to_the_band_name_search(self):
+        class AlbumSearchRefused(FakeMetalArchives):
+            def search_albums(self, band_name, title):
+                raise ma.MetalArchivesError("Metal Archives answered 403")
+
+            def search_bands(self, name):
+                return [{"id": 411, "name": "Exodus", "url": EXODUS_US, "genre": "Thrash Metal", "country": "United States"}]
+        ma.run(client=AlbumSearchRefused())
+        entry = MetalArchivesArtist.objects.get(artist__artist_name="Exodus")
+        self.assertEqual(entry.status, EnrichmentStatus.MATCHED)
+        self.assertEqual(entry.url, EXODUS_US)
 
 
 class CoverArtTests(TestCase):

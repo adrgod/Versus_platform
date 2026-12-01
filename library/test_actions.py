@@ -15,6 +15,7 @@ from library.services import enrichment
 from library.services.files_scanner import batch_date_from_path, read_all_metadata
 from library.services.importer import import_records
 from library.test_enrichment import FakeMusicBrainz, record
+from library.testing import make_editor
 
 MP3_FRAME = bytes([0xFF, 0xFB, 0x90, 0x00]) + bytes(413)
 
@@ -96,7 +97,7 @@ class ReadLocalTagsTests(LocalTagsTestCase):
 class MetadataActionViewTests(LocalTagsTestCase):
     def setUp(self):
         super().setUp()
-        user = get_user_model().objects.create_user("listener", password="test-password")
+        user = make_editor(get_user_model().objects.create_user("listener", password="test-password"))
         self.web = Client()
         self.web.force_login(user)
 
@@ -270,7 +271,7 @@ class FolderLayoutTests(TestCase):
 class EditTagsTests(LocalTagsTestCase):
     def setUp(self):
         super().setUp()
-        user = get_user_model().objects.create_user("editor", password="test-password")
+        user = make_editor(get_user_model().objects.create_user("editor", password="test-password"))
         self.web = Client()
         self.web.force_login(user)
         self.tracks = list(Track.objects.order_by("track_number"))
@@ -389,7 +390,7 @@ class WriteBackFoundDataTests(LocalTagsTestCase):
     def setUp(self):
         super().setUp()
         self.web = Client()
-        self.web.force_login(get_user_model().objects.create_user("editor", password="test-password"))
+        self.web.force_login(make_editor(get_user_model().objects.create_user("editor", password="test-password")))
         from library.models import AlbumCredit, AlbumFacet, ArtistFacet, ArtistProfile, EnrichmentStatus, Facet
         from library.services import resolver
         genre = Facet.objects.create(kind="genre", name="folk metal")

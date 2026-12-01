@@ -1,5 +1,6 @@
 import json
 import mimetypes
+import os
 import re
 import shutil
 from datetime import date, datetime
@@ -20,12 +21,14 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.template.defaultfilters import pluralize
 from django.urls import reverse
 from django.utils.http import urlencode
+from urllib.parse import quote
 from django.views.decorators.http import require_GET, require_POST
 from mutagen.easyid3 import EasyID3
 
 from . import enrichment_service, queries, repository
+from .permissions import editor_required
 from .models import (
-	Album, AlbumCredit, AlbumDocument, AlbumFacet, AlbumInsight, AlbumProfile, Artist, ArtistFacet, TrackLyrics, ArtistProfile, EnrichmentStatus, FacetKind, DiscogsAlbum, LibraryState, MetalArchivesAlbum, MetalArchivesArtist, Track,
+	Album, AlbumCredit, AlbumDocument, AlbumFacet, AlbumInsight, AlbumProfile, Artist, ArtistFacet, TrackLyrics, ArtistProfile, EnrichmentStatus, FacetKind, AllMusicAlbum, AllMusicArtist, DiscogsAlbum, LibraryState, MetalArchivesAlbum, MetalArchivesArtist, Track,
 )
 from .models import AlbumRating, TrackRating
 from .reviews import review_context
@@ -67,7 +70,7 @@ def dashboard(request):
 	})
 
 
-@login_required
+@editor_required
 @require_GET
 def folder_browser(request):
 	state = LibraryState.load()
@@ -105,7 +108,7 @@ def folder_browser(request):
 	})
 
 
-@login_required
+@editor_required
 @require_POST
 def choose_folder(request):
 	try:
@@ -120,7 +123,7 @@ def choose_folder(request):
 	return redirect("library:dashboard")
 
 
-@login_required
+@editor_required
 @require_POST
 def refresh_library(request):
 	source_folder = LibraryState.load().source_folder
@@ -311,8 +314,11 @@ def loaded_date_detail(request):
 @login_required
 def artist_list(request):
 	search = request.GET.get("q", "").strip()
-	artists = list(queries.artists().filter(artist_name__icontains=search).order_by(Lower("artist_name")))
+	artists = list(queries.artists().defer("artist_photo").filter(artist_name__icontains=search).order_by(Lower("artist_name")))
 	ids = [artist.pk for artist in artists]
+	with_photo = set(
+		Artist.objects.filter(pk__in=ids).exclude(artist_photo__isnull=True).exclude(artist_photo=b"").values_list("pk", flat=True)
+	)
 
 	# Per-artist facts the filters work on.
 	batches, years = {}, {}
@@ -349,6 +355,7 @@ def artist_list(request):
 		artist.place = places.get(artist.pk, "")
 		artist.main_genre = main_genre.get(artist.pk, "")
 		artist.voice = voice.get(artist.pk, "")
+		artist.has_photo = artist.pk in with_photo
 
 	def album_bucket(count):
 		return "1" if count == 1 else "2-3" if count <= 3 else "4-6" if count <= 6 else "7+"
@@ -431,6 +438,28 @@ def _last_notes_run(*, artist_id, album_id=None):
 	return {"finished": job.finished, "lines": lines, "problems": problems}
 
 
+@editor_required
+@require_POST
+def artist_photo_delete(request, artist_id):
+	from library.services.artist_photo import remove_photo
+
+	artist = get_object_or_404(Artist, pk=artist_id)
+	remove_photo(artist)
+	return redirect("library:artist-detail", artist_id=artist.pk)
+
+
+@login_required
+def artist_photo(request, artist_id):
+	photo = Artist.objects.filter(pk=artist_id).values_list("artist_photo", flat=True).first()
+	if not photo:
+		return HttpResponse("No picture.", status=404)
+	data = bytes(photo)
+	kind = "image/png" if data.startswith(b"\x89PNG") else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+	response = HttpResponse(data, content_type=kind)
+	response["Cache-Control"] = "private, max-age=3600"
+	return response
+
+
 @login_required
 def artist_detail(request, artist_id):
 	artist = get_object_or_404(Artist, pk=artist_id)
@@ -455,8 +484,18 @@ def artist_detail(request, artist_id):
 	matched = profile is not None and profile.status == EnrichmentStatus.MATCHED
 	country = artist.resolved_country
 	job = enrichment_service.running_job()
+	metal = MetalArchivesArtist.objects.filter(artist=artist).exclude(url="").first()
+	allmusic = AllMusicArtist.objects.filter(artist=artist).exclude(url="").first()
 	return render(request, "library/artist_detail.html", {
 		"artist": artist,
+		"metal_url": metal.url if metal else "",
+		"allmusic_url": allmusic.url if allmusic else "",
+		"allmusic_search_url": "https://www.allmusic.com/search/artists/" + quote(artist.artist_name, safe=""),
+		"discogs_url": f"https://www.discogs.com/artist/{artist.discogs_id}" if artist.discogs_id else "",
+		# Not matched there (yet): a search for the name instead, so the way out is always on the page.
+		"metal_search_url": "https://www.metal-archives.com/search?" + urlencode({"searchString": artist.artist_name, "type": "band_name"}),
+		"discogs_search_url": "https://www.discogs.com/search/?" + urlencode({"q": artist.artist_name, "type": "artist"}),
+		"has_photo": bool(artist.artist_photo),
 		"albums": _with_covers(albums),
 		"profile": profile,
 		"matched": matched,
@@ -599,6 +638,9 @@ def album_detail(request, album_id):
 	track_ratings = dict(TrackRating.objects.filter(
 		user=request.user, track__album_id=album_id).values_list("track_id", "stars"))
 	review_info = review_context(request, album, label)
+	metal_album = MetalArchivesAlbum.objects.filter(album=album).exclude(url="").first()
+	discogs_album = DiscogsAlbum.objects.filter(album=album).exclude(url="").first()
+	allmusic_album = AllMusicAlbum.objects.filter(album=album).exclude(url="").first()
 	album_rating = review_info["review_score"]  # the album's rating and its review's score are one value
 	return render(request, "library/album_detail.html", {
 		**review_info,
@@ -610,6 +652,9 @@ def album_detail(request, album_id):
 		"player_tracks": playable_tracks,
 		"profile": profile,
 		"matched": matched,
+		"metal_url": metal_album.url if metal_album else "",
+		"discogs_url": discogs_album.url if discogs_album else "",
+		"allmusic_url": allmusic_album.url if allmusic_album else "",
 		"genres": genres,
 		"credit_cells": _credit_cells(album.resolved_credits),
 		"country": country,
@@ -647,53 +692,107 @@ def album_detail(request, album_id):
 	})
 
 
+class _FileChunks:
+	"""Iterate up to `length` bytes of an open file; close() releases the handle.
+
+	StreamingHttpResponse.close() calls close() on its iterable, so the file is
+	released even if the response is closed before iteration starts.
+	"""
+
+	def __init__(self, file, length, chunk_size=64 * 1024):
+		self.file = file
+		self.remaining = length
+		self.chunk_size = chunk_size
+
+	def __iter__(self):
+		return self
+
+	def __next__(self):
+		if self.remaining <= 0 or self.file.closed:
+			self.close()
+			raise StopIteration
+		chunk = self.file.read(min(self.chunk_size, self.remaining))
+		if not chunk:
+			self.close()
+			raise StopIteration
+		self.remaining -= len(chunk)
+		return chunk
+
+	def close(self):
+		self.file.close()
+
+
+_BYTE_RANGE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
+
+
+def _parse_byte_range(header, file_size):
+	"""Return (start, end) for a single satisfiable byte range, or None if it cannot be served."""
+	match = _BYTE_RANGE.fullmatch(header.strip())
+	if not match or not any(match.groups()):
+		return None
+	first, last = match.groups()
+	try:
+		return _resolve_byte_range(first, last, file_size)
+	except ValueError:
+		# int() refuses decimal strings over sys.get_int_max_str_digits() (4300).
+		return None
+
+
+def _resolve_byte_range(first, last, file_size):
+	if first:
+		start = int(first)
+		end = min(int(last), file_size - 1) if last else file_size - 1
+	else:
+		suffix_length = int(last)
+		if suffix_length == 0:
+			return None
+		start, end = max(file_size - suffix_length, 0), file_size - 1
+	if start >= file_size or start > end:
+		return None
+	return start, end
+
+
 @login_required
 @require_GET
 def stream_track(request, track_id):
+	unavailable = HttpResponse("Audio file is unavailable.", status=404, content_type="text/plain")
 	file_path = Track.objects.filter(pk=track_id).values_list("track_file_path", flat=True).first()
 	if not file_path or not repository.is_allowed_file(file_path):
-		return HttpResponse("Audio file is unavailable.", status=404)
+		return unavailable
 
 	path = Path(file_path).resolve()
-	file_size = path.stat().st_size
-	range_header = request.headers.get("Range")
-	start, end, status = 0, file_size - 1, 200
-	if range_header:
-		try:
-			unit, value = range_header.split("=", 1)
-			if unit != "bytes" or "," in value:
-				raise ValueError
-			first, last = value.split("-", 1)
-			if first:
-				start = int(first)
-				end = min(int(last), file_size - 1) if last else file_size - 1
-			else:
-				suffix_length = int(last)
-				start = max(file_size - suffix_length, 0)
-			if start > end or start >= file_size:
-				raise ValueError
+	# Open before building the response so a file deleted or replaced after the
+	# allow-list check becomes a 404 instead of a broken stream.
+	try:
+		audio_file = path.open("rb")
+	except OSError:
+		return unavailable
+	try:
+		file_size = os.fstat(audio_file.fileno()).st_size
+		start, end, status = 0, file_size - 1, 200
+		range_header = request.headers.get("Range")
+		if range_header:
+			byte_range = _parse_byte_range(range_header, file_size)
+			if byte_range is None:
+				audio_file.close()
+				return HttpResponse(status=416, headers={"Content-Range": f"bytes */{file_size}"})
+			start, end = byte_range
 			status = 206
-		except ValueError:
-			return HttpResponse(status=416, headers={"Content-Range": f"bytes */{file_size}"})
+		audio_file.seek(start)
+	except OSError:
+		audio_file.close()
+		return unavailable
 
 	content_type = mimetypes.guess_type(path.name)[0] or "audio/mpeg"
-	content_length = end - start + 1
+	content_length = max(end - start + 1, 0)
 
-	def content_chunks():
-		with path.open("rb") as audio_file:
-			audio_file.seek(start)
-			remaining = content_length
-			while remaining:
-				chunk = audio_file.read(min(64 * 1024, remaining))
-				if not chunk:
-					break
-				remaining -= len(chunk)
-				yield chunk
-
-	response = StreamingHttpResponse(content_chunks(), status=status, content_type=content_type)
+	response = StreamingHttpResponse(
+		_FileChunks(audio_file, content_length), status=status, content_type=content_type
+	)
 	response["Accept-Ranges"] = "bytes"
 	response["Content-Length"] = str(content_length)
 	response["Content-Disposition"] = "inline"
+	response["X-Content-Type-Options"] = "nosniff"
 	if status == 206:
 		response["Content-Range"] = f"bytes {start}-{end}/{file_size}"
 	return response
@@ -885,7 +984,7 @@ def completeness_report(request):
 	})
 
 
-@login_required
+@editor_required
 @require_POST
 def fill_missing_start(request):
 	"""Fill in Missing Data: local sources first, then an online lookup, for albums missing a year or genre."""
@@ -925,7 +1024,7 @@ def _get_track_for_edit(track_id):
 	return track
 
 
-@login_required
+@editor_required
 def edit_track_tags(request, track_id):
 	try:
 		track = _get_track_for_edit(track_id)
@@ -966,7 +1065,7 @@ def edit_track_tags(request, track_id):
 	return render(request, "library/tag_edit.html", {"track": track, "form": form})
 
 
-@login_required
+@editor_required
 @require_POST
 def confirm_tag_edit(request, track_id):
 	token = request.POST.get("preview_token", "")
@@ -1028,7 +1127,7 @@ def _parse_batch_day(day):
 		raise Http404("Unknown batch") from None
 
 
-@login_required
+@editor_required
 def batch_index(request):
 	batches = (
 		Album.objects.filter(album_batch_date__isnull=False)
@@ -1043,7 +1142,7 @@ def batch_index(request):
 	return render(request, "library/batch_index.html", {"batches": batches})
 
 
-@login_required
+@editor_required
 def batch_detail(request, day):
 	batch_date = _parse_batch_day(day)
 	albums = queries.albums().filter(album_batch_date=batch_date).order_by(*queries.album_order())
@@ -1058,7 +1157,7 @@ def batch_detail(request, day):
 	})
 
 
-@login_required
+@editor_required
 def batch_preview(request, day):
 	batch_date = _parse_batch_day(day)
 	image_cache = {}
@@ -1094,7 +1193,7 @@ def batch_preview(request, day):
 	})
 
 
-@login_required
+@editor_required
 @require_POST
 def batch_write(request, day):
 	batch_date = _parse_batch_day(day)
@@ -1103,7 +1202,7 @@ def batch_write(request, day):
 	return redirect("library:batch-status", day=day)
 
 
-@login_required
+@editor_required
 def batch_status(request, day):
 	batch_date = _parse_batch_day(day)
 	job = get_job(batch_date)
@@ -1239,7 +1338,7 @@ def _status_counts(model):
 	}
 
 
-@login_required
+@editor_required
 def enrichment_status(request):
 	artist_counts = _status_counts(ArtistProfile)
 	album_counts = _status_counts(AlbumProfile)
@@ -1282,6 +1381,7 @@ def enrichment_status(request):
 		"notes_job": enrichment_service.get_job("notes"),
 		"metal_job": enrichment_service.get_job("metal"),
 		"discogs_job": enrichment_service.get_job("discogs"),
+		"allmusic_job": enrichment_service.get_job("allmusic"),
 		"discogs_token_set": bool(discogs_service.configured_token()),
 		"running": enrichment_service.running_job(),
 		"notes_counts": {
@@ -1310,7 +1410,7 @@ def _redirect_to_scope(album_id="", artist_id=""):
 	return redirect("library:enrichment")
 
 
-@login_required
+@editor_required
 @require_POST
 def enrichment_start(request):
 	"""Lookup MusicBrainz for the library, one artist or one album."""
@@ -1352,10 +1452,11 @@ def _matched_on(*, artist=None, album=None):
 		profile = ArtistProfile.objects.filter(artist=artist).first()
 		note("MusicBrainz", profile, f"https://musicbrainz.org/artist/{profile.external_id}" if profile and profile.external_id else "")
 		note("Metal Archives", MetalArchivesArtist.objects.filter(artist=artist).first())
+		note("AllMusic", AllMusicArtist.objects.filter(artist=artist).first())
 	return {"found": found, "missed": missed} if found or missed else None
 
 
-@login_required
+@editor_required
 @require_POST
 def metal_start(request):
 	"""Lookup MetalArchives for all artists, one artist or one album."""
@@ -1372,7 +1473,24 @@ def metal_start(request):
 	return _redirect_to_scope(album_id, artist_id)
 
 
-@login_required
+@editor_required
+@require_POST
+def allmusic_start(request):
+	"""Lookup AllMusic for all artists, one artist or one album."""
+	album_id, artist_id = request.POST.get("album_id", ""), request.POST.get("artist_id", "")
+	options = {"refresh": request.POST.get("refresh") == "1"}
+	if album_id.isdigit():
+		options["album_ids"] = [int(album_id)]
+	elif artist_id.isdigit():
+		options["artist_ids"] = [int(artist_id)]
+	if enrichment_service.start_job("allmusic", **options):
+		messages.success(request, "Lookup AllMusic started.")
+	else:
+		_job_busy(request)
+	return _redirect_to_scope(album_id, artist_id)
+
+
+@editor_required
 @require_POST
 def discogs_start(request):
 	"""Lookup Discogs for all albums, one artist's albums or one album."""
@@ -1391,7 +1509,7 @@ def discogs_start(request):
 	return _redirect_to_scope(album_id, artist_id)
 
 
-@login_required
+@editor_required
 @require_POST
 def enrichment_stop(request):
 	kind = request.POST.get("job", "musicbrainz")
@@ -1400,7 +1518,7 @@ def enrichment_stop(request):
 	return redirect("library:enrichment")
 
 
-@login_required
+@editor_required
 @require_POST
 def document_include(request, document_id):
 	"""Tick or untick "Include for AI enrichment" for one liner-notes file."""
@@ -1424,7 +1542,7 @@ def document_include(request, document_id):
 	return JsonResponse({"ok": True, "include": document.use_for_ai, "title": document.title, "kind": document.kind})
 
 
-@login_required
+@editor_required
 @require_POST
 def notes_start(request):
 	"""Enrich Data with AI: read liner notes and lyrics, then extract facts, for all albums, one artist or one album."""
@@ -1445,7 +1563,7 @@ def notes_start(request):
 	return _redirect_to_scope(album_id, artist_id)
 
 
-@login_required
+@editor_required
 @require_POST
 def read_local_tags_view(request):
 	"""Read Local MP3 Tags again for one album or one artist, then return to its page."""
@@ -1492,7 +1610,7 @@ def read_local_tags_view(request):
 	return _redirect_to_scope(album_id, artist_id)
 
 
-@login_required
+@editor_required
 @require_POST
 def set_external_id(request, kind, object_id):
 	try:
@@ -1606,7 +1724,7 @@ def _found_album_values(album):
 	return found
 
 
-@login_required
+@editor_required
 def album_edit_tags(request, album_id):
 	"""Edit Tags for one album: album tags in a header, every track's tags in a table below."""
 	album = get_object_or_404(Album.objects.select_related("artist"), pk=album_id)
@@ -1702,7 +1820,7 @@ def album_edit_tags(request, album_id):
 	}, status=400 if errors else 200)
 
 
-@login_required
+@editor_required
 def artist_edit_tags(request, artist_id):
 	"""Edit Tags for one artist: name, country and formed year, written to all of the artist's files."""
 	artist = get_object_or_404(Artist, pk=artist_id)

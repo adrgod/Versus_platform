@@ -1,0 +1,15 @@
+{
+    "source_data_folder": "/music",
+    "file_attributes": ["album", "length", "mood", "title", "artist", "albumartist", "discnumber", "tracknumber", "language", "genre", "date", "originaldate", "album_cover", "publisher", "artist_country", "artist_formed_year", "artist_photo"],
+    "quality_attributes": ["album", "title", "artist", "tracknumber", "genre", "date"],
+    "name_fields": ["artist", "album", "albumartist", "title"],
+    "allowed_library_roots": ["/music"],
+    "enrichment": {
+        "user_agent": "VersusLibrary/0.1 ( replace-with-your-email-or-project-url )",
+        "cache_days": 30
+    },
+    "insights": {
+        "ollama_url": "http://host.docker.internal:11434",
+        "model": "qwen3:8b"
+    }
+}

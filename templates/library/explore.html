@@ -5,9 +5,9 @@
 {% block content %}
 <div class="breadcrumb"><a href="{% url 'library:browse' %}">Browse</a><span>/</span>Explore</div>
 <section class="page-heading"><div><span class="eyebrow">CATALOG / TAG EXPLORER</span><h1>Explore</h1><p class="subheading">{% if selected %}{{ artists|length }} artist{{ artists|length|pluralize }} · {{ album_total }} album{{ album_total|pluralize }} in this selection.{% else %}Pick tags to narrow the library. Within a group any value matches; across groups all must match.{% endif %}</p></div>
-  <div class="heading-actions"><a class="button button-light" href="{% url 'library:decade-index' %}">Albums by decade</a><a class="button button-light" href="{% url 'library:enrichment' %}">Lookup &amp; Enrich</a></div>
+  <div class="heading-actions"><a class="button button-light" href="{% url 'library:decade-index' %}">Albums by decade</a>{% if perms.library.manage_catalogue %}<a class="button button-light" href="{% url 'library:enrichment' %}">Lookup &amp; Enrich</a>{% endif %}</div>
 </section>
-{% if not has_profiles %}<div class="preview-warning"><strong>Only file tags so far</strong><span>Genres, labels and years come from your MP3 tags. Run <a class="link-button" href="{% url 'library:enrichment' %}">Lookup MusicBrainz</a> to add countries, line-ups, instruments, studios, engineers, artwork credits and ratings.</span></div>{% endif %}
+{% if not has_profiles %}<div class="preview-warning"><strong>Only file tags so far</strong><span>Genres, labels and years come from your MP3 tags. Run {% if perms.library.manage_catalogue %}<a class="link-button" href="{% url 'library:enrichment' %}">Lookup MusicBrainz</a>{% else %}Lookup MusicBrainz{% endif %} to add countries, line-ups, instruments, studios, engineers, artwork credits and ratings.</span></div>{% endif %}
 
 <div class="explore-layout">
   <aside class="facet-panel" aria-label="Filter by tag">

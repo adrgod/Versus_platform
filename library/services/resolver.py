@@ -16,7 +16,7 @@ from library.services.local_credits import SOURCE_LABELS as _LABELS
 from library.services.places import locate
 
 INHERITED = "from artist"  # AlbumFacet.detail of a genre copied from the artist
-SOURCE_LABELS = {**_LABELS, "filename": "File name", "city lookup": "City lookup", "metal-archives": "Metal Archives", "discogs": "Discogs"}
+SOURCE_LABELS = {**_LABELS, "filename": "File name", "city lookup": "City lookup", "metal-archives": "Metal Archives", "discogs": "Discogs", "allmusic": "AllMusic"}
 CREDIT_SOURCES = ("musicbrainz", "discogs", "tags", "notes")
 CHUNK = 400
 
@@ -57,7 +57,7 @@ def _set(obj, **values):
 # -- artists ---------------------------------------------------------------------
 
 def resolve_artists(artist_ids=None):
-    artists = Artist.objects.select_related("profile", "metal_archives")
+    artists = Artist.objects.select_related("profile", "metal_archives", "allmusic")
     if artist_ids is not None:
         artists = artists.filter(pk__in=artist_ids)
     result = []
@@ -65,6 +65,7 @@ def resolve_artists(artist_ids=None):
         artist._resolved_changed = False
         profile = getattr(artist, "profile", None)
         metal = getattr(artist, "metal_archives", None)
+        allmusic = getattr(artist, "allmusic", None)
         sources = {}
         # A tag that holds a city ("Budapest") still gets a country: from the other sources, else a
         # city lookup. The city is kept in resolved_place and shown in brackets after the country.
@@ -90,6 +91,8 @@ def resolve_artists(artist_ids=None):
             formed, sources["formed_year"] = profile.begin_year, "musicbrainz"
         elif _matched(metal) and metal.formed_year:
             formed, sources["formed_year"] = metal.formed_year, "metal-archives"
+        elif _matched(allmusic) and allmusic.formed_year:
+            formed, sources["formed_year"] = allmusic.formed_year, "allmusic"
         else:
             formed = None
         _set(artist, resolved_country=country, resolved_place=place, resolved_formed_year=formed, resolved_sources=sources)
@@ -104,7 +107,7 @@ def _first_year(text):
 
 
 def resolve_albums(album_ids=None):
-    albums = Album.objects.select_related("artist", "profile", "insight", "metal_archives", "discogs")
+    albums = Album.objects.select_related("artist", "profile", "insight", "metal_archives", "discogs", "allmusic")
     if album_ids is not None:
         albums = albums.filter(pk__in=album_ids)
     albums = list(albums)
@@ -149,6 +152,7 @@ def resolve_albums(album_ids=None):
         profile, insight = getattr(album, "profile", None), getattr(album, "insight", None)
         metal = getattr(album, "metal_archives", None)
         discogs = getattr(album, "discogs", None)
+        allmusic = getattr(album, "allmusic", None)
         artist = artist_state[album.artist_id]
         artist_profile = getattr(artist, "profile", None)
         sources = {}
@@ -162,6 +166,8 @@ def resolve_albums(album_ids=None):
             year, sources["year"] = metal.release_year, "metal-archives"
         elif _matched(discogs) and discogs.release_year:
             year, sources["year"] = discogs.release_year, "discogs"
+        elif _matched(allmusic) and allmusic.release_year:
+            year, sources["year"] = allmusic.release_year, "allmusic"
         elif notes_year:
             year, sources["year"] = notes_year, "notes"
         else:
@@ -191,6 +197,8 @@ def resolve_albums(album_ids=None):
             label, sources["label"] = metal.label, "metal-archives"
         elif _matched(discogs) and discogs.label:
             label, sources["label"] = discogs.label, "discogs"
+        elif _matched(allmusic) and allmusic.label:
+            label, sources["label"] = allmusic.label, "allmusic"
         elif notes_label:
             label, sources["label"] = notes_label, "notes"
         else:

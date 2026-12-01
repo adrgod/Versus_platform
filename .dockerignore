@@ -1,0 +1,23 @@
+# Only application sources and the credential-free container config enter the build.
+**
+!Dockerfile
+!requirements.txt
+!manage.py
+!docker-entrypoint.sh
+!config.docker.json
+!versus_site/
+!versus_site/**
+!library/
+!library/**
+!templates/
+!templates/**
+!static/
+!static/**
+**/__pycache__/
+**/*.py[cod]
+**/.DS_Store
+**/.env*
+**/*.pem
+**/*.key
+**/*.sqlite3*
+**/*.db*

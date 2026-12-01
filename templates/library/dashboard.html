@@ -3,11 +3,11 @@
 {% block content %}
 <section class="page-heading dashboard-heading" data-scan-status="{{ state.last_scan_status }}">
   <div><span class="eyebrow">LIBRARY CONTROL / 01</span><h1>Overview</h1><p class="subheading">Your collection, indexed and ready.</p></div>
-  <form method="post" action="{% url 'library:refresh' %}">{% csrf_token %}<button class="button button-primary" type="submit" title="Scan the source folder and bring new music into the catalogue">{% include "library/_icon.html" with name="import" %}Import Data</button></form>
+  {% if perms.library.manage_catalogue %}<form method="post" action="{% url 'library:refresh' %}">{% csrf_token %}<button class="button button-primary" type="submit" title="Scan the source folder and bring new music into the catalogue">{% include "library/_icon.html" with name="import" %}Import Data</button></form>{% endif %}
 </section>
 <section class="source-strip">
   <div class="source-copy"><span class="eyebrow">SOURCE FOLDER</span><strong>{{ state.source_folder }}</strong></div>
-  <a class="button button-light" href="{% url 'library:folder-browser' %}">Change location</a>
+  {% if perms.library.manage_catalogue %}<a class="button button-light" href="{% url 'library:folder-browser' %}">Change location</a>{% endif %}
   <div class="scan-state"><span class="status-dot status-{{ state.last_scan_status }}"></span><span>{% if state.last_scan_status == "complete" %}Completed{% elif state.last_scan_status == "partial" %}Completed with warnings{% elif state.last_scan_status == "failed" %}Failed{% elif state.last_scan_status == "scanning" %}Importing…{% else %}Not imported yet{% endif %}</span><small>{% if state.last_scan_finished %}Last import {{ state.last_scan_finished }}{% else %}Not imported yet{% endif %}</small></div>
 </section>
 {% if state.scan_error %}<details class="scan-errors"><summary>Import report</summary><pre>{{ state.scan_error }}</pre></details>{% endif %}
@@ -34,6 +34,6 @@
 <section class="quality-strip">
   <div><span class="eyebrow">ONLINE DETAILS</span><strong>Lookup MusicBrainz</strong></div>
   <span><b>{{ stats.enriched_artist_count }}</b> of {{ stats.artist_count }} artists matched</span><span><b>{{ stats.enriched_album_count }}</b> of {{ stats.album_count }} albums matched</span>
-  <a class="quiet-link" href="{% url 'library:enrichment' %}">Open Lookup &amp; Enrich <span>↗</span></a>
+  {% if perms.library.manage_catalogue %}<a class="quiet-link" href="{% url 'library:enrichment' %}">Open Lookup &amp; Enrich <span>↗</span></a>{% endif %}
 </section>
 {% endblock %}

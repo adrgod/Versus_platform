@@ -6,7 +6,23 @@
   <form class="search-form" method="get" id="artist-filters"><input type="search" name="q" value="{{ search }}" placeholder="Find an artist" aria-label="Find an artist"><button class="button button-dark" type="submit">Search</button></form>
 </section>
 <div class="filter-bar">{% for facet in facets %}<label class="filter-field"><span>{{ facet.label }}</span><select name="{{ facet.key }}" form="artist-filters" onchange="this.form.submit()"><option value="">All</option>{% for option in facet.options %}<option value="{{ option.value }}"{% if option.value == facet.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></label>{% endfor %}{% if filtered %}<a class="link-button" href="{% url 'library:artist-list' %}{% if search %}?q={{ search|urlencode }}{% endif %}">Clear filters</a>{% endif %}</div>
-<div class="table-wrap"><table class="data-table"><thead><tr><th>ARTIST</th><th>COUNTRY</th><th>MAIN GENRE</th><th>ALBUMS</th><th>TRACKS</th><th></th></tr></thead><tbody>
-{% for artist in artists %}<tr><td><a class="table-primary" href="{% url 'library:artist-detail' artist.artist_id %}">{{ artist.artist_name|default:"Unknown artist" }}</a></td><td>{{ artist.country|flag }}{{ artist.country|default:"—" }}{% if artist.place %} <small class="place">({{ artist.place }})</small>{% endif %}</td><td>{{ artist.main_genre|default:"—" }}</td><td>{{ artist.album_count }}</td><td>{{ artist.track_count }}</td><td class="row-arrow">↗</td></tr>{% empty %}<tr><td colspan="6" class="empty-cell">No matching artists.</td></tr>{% endfor %}
+<div class="size-picker" role="group" aria-label="Picture size"><span>Picture size</span><button type="button" data-size="small">Small</button><button type="button" data-size="medium">Medium</button><button type="button" data-size="big">Big</button></div>
+<div class="table-wrap" id="artist-table" data-size="small"><table class="data-table"><thead><tr><th>ARTIST</th><th>COUNTRY</th><th>MAIN GENRE</th><th>ALBUMS</th><th>TRACKS</th><th></th></tr></thead><tbody>
+{% for artist in artists %}<tr><td><a class="artist-cell" href="{% url 'library:artist-detail' artist.artist_id %}">{% if artist.has_photo %}<img class="artist-thumb" src="{% url 'library:artist-photo' artist.artist_id %}" alt="" loading="lazy">{% else %}<span class="artist-thumb artist-thumb-empty" aria-hidden="true">{{ artist.artist_name|default:"?"|slice:":1"|upper }}</span>{% endif %}<span class="table-primary">{{ artist.artist_name|default:"Unknown artist" }}</span></a></td><td>{{ artist.country|flag }}{{ artist.country|default:"—" }}{% if artist.place %} <small class="place">({{ artist.place }})</small>{% endif %}</td><td>{{ artist.main_genre|default:"—" }}</td><td>{{ artist.album_count }}</td><td>{{ artist.track_count }}</td><td class="row-arrow">↗</td></tr>{% empty %}<tr><td colspan="6" class="empty-cell">No matching artists.</td></tr>{% endfor %}
 </tbody></table></div>
+<script>
+(function () {
+  var box = document.getElementById("artist-table"), buttons = document.querySelectorAll(".size-picker button");
+  function apply(size) {
+    box.dataset.size = size;
+    buttons.forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.size === size ? "true" : "false"); });
+    try { localStorage.setItem("artistPictureSize", size); } catch (e) {}
+  }
+  var saved = "small";
+  try { saved = localStorage.getItem("artistPictureSize") || "small"; } catch (e) {}
+  if (!/^(small|medium|big)$/.test(saved)) saved = "small";
+  buttons.forEach(function (b) { b.addEventListener("click", function () { apply(b.dataset.size); }); });
+  apply(saved);
+})();
+</script>
 {% endblock %}

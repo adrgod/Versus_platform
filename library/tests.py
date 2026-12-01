@@ -14,6 +14,7 @@ from . import repository, views
 from .models import Album, Artist, LibraryState, Track
 from .scan_service import scan_library
 from .services.importer import import_records
+from library.testing import make_editor
 
 
 class LibraryWorkflowTests(TestCase):
@@ -164,6 +165,7 @@ class LibraryWorkflowTests(TestCase):
         self.assertEqual(blocked.status_code, 404)
 
     def test_folder_selection_is_confined_to_allowed_root(self):
+        make_editor(self.user)
         child = self.root / "subfolder"
         child.mkdir()
         response = self.client.post(reverse("library:choose-folder"), {"folder": str(child)})
@@ -208,6 +210,7 @@ class LibraryWorkflowTests(TestCase):
         self.assertEqual(state.scan_error, "boom")
 
     def test_refresh_route_starts_scan_for_selected_folder(self):
+        make_editor(self.user)
         with patch("library.views.start_scan", return_value=True) as start_scan_mock:
             response = self.client.post(reverse("library:refresh"))
         self.assertEqual(response.status_code, 302)
@@ -233,6 +236,7 @@ class LibraryWorkflowTests(TestCase):
         return current_values, FakeEasyID3
 
     def test_tag_preview_requires_confirmation_and_confirmed_write_keeps_no_backup_file(self):
+        make_editor(self.user)
         track = Track.objects.get()
         current_values, fake_easyid3 = self.tag_edit_setup()
         proposed_values = {**current_values, "title": "New Track"}
@@ -261,6 +265,7 @@ class LibraryWorkflowTests(TestCase):
         self.assertEqual((Artist.objects.count(), Album.objects.count()), (1, 1))
 
     def test_confirmed_edit_that_cannot_be_stored_restores_the_file_and_keeps_the_track(self):
+        make_editor(self.user)
         track = Track.objects.get()
         current_values, fake_easyid3 = self.tag_edit_setup()
 

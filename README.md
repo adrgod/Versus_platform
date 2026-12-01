@@ -1,3 +1,297 @@
+# Deploy on a NAS with Docker Compose (HTTPS)
+
+This setup prepares the library for browser access away from home
+(for example on a work device where you cannot install a VPN). The target is
+UGREEN DXP4800 Plus on UGOS Pro 1.21.1.0016. Docker/Caddy are unavailable on
+the development machine: image builds, gateway configuration and these NAS
+instructions have not been verified end to end. Check each result as you go.
+
+The stack has two containers. `app` (Django/Gunicorn) has **no published
+port**; only `gateway` (Caddy) is reachable and terminates HTTPS. Never add a
+`ports:` entry to `app`, and never forward the NAS admin UI, SSH or SMB ports.
+
+Follow the stages in order. Do not give anyone else an account until stage 4
+is finished: before that, the site has no publicly trusted HTTPS.
+
+## 1. Prepare `.env`
+
+On the NAS, in the project folder (`docker` CLI over SSH, or the UGOS Docker
+app's project view):
+
+```sh
+cp .env.example .env
+chmod 600 .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(50))'   # paste as DJANGO_SECRET_KEY
+```
+
+- `DJANGO_SECRET_KEY` and `MUSIC_PATH` are required; Compose refuses to start
+  without them. `MUSIC_PATH` is the absolute folder path as the NAS shell sees
+  it (find it with `ls` over SSH), not an SMB URL or a PC drive letter. It
+  must already exist.
+- `chmod 600` limits who can read `.env` on a normal Linux filesystem, but
+  UGOS shared-folder permissions/ACLs may still grant access. Keep the project
+  in a folder only your NAS account can open, and never commit `.env`.
+- Optional: `DISCOGS_TOKEN`, `GEMINI_API_KEY`. Put secrets only in `.env`;
+  they are passed at runtime and are not baked into the image.
+- Check the file without printing secrets: `docker compose config --quiet`
+  (no output means it is valid). Do not run plain `docker compose config` or
+  share its output: it renders the secret.
+
+## 2. Private preview on the NAS itself (loopback, test certificate)
+
+The defaults in `.env.example` bind the gateway to `127.0.0.1` and use
+`Caddyfile.local`, which issues a certificate from Caddy's own **private,
+untrusted** CA (`tls internal`).
+
+```sh
+docker compose build
+docker compose up -d
+docker compose logs -f app        # wait for Gunicorn; Ctrl-C to stop following
+docker compose exec app python manage.py createsuperuser
+curl -kI https://localhost:8443/  # on the NAS only; -k is acceptable here because it is loopback
+```
+
+Startup applies migrations and collects static files every time (static
+files are rebuilt in the image, not kept in a volume). The superuser is the
+owner/admin account.
+
+**Users and permissions.** Create other accounts in `/admin/` as ordinary
+users: leave *Staff status* and *Superuser status* off. Add a user to the
+**Library Editors** group only if they should manage the catalogue (import,
+lookups, tag edits); listeners without the group can browse, play, rate and
+keep history. Superusers always have editor rights.
+
+**Editing tags (optional).** Music is mounted read-only. Edit Tags writes to
+the real files, so only if you want it, change `read_only: true` to `false`
+for the music mount in `compose.yaml` and give UID/GID `10001:10001`
+read/write access to that folder. Back up the music first.
+
+## 3. Private test from your own device on the LAN
+
+1. Find the NAS LAN address in its network settings or your router's device
+   list (UGOS menu names have not been verified). In `.env` set:
+
+   ```sh
+   MUSIC_HOST=192.168.1.50                 # your NAS LAN IP
+   MUSIC_ORIGIN=https://192.168.1.50:8443
+   GATEWAY_BIND_IP=192.168.1.50
+   ```
+
+   If `8080`/`8443` are already used on the NAS (`ss -tlnp | grep -E ':8080|:8443'`),
+   change `HTTP_PORT`/`HTTPS_PORT` and the port in `MUSIC_ORIGIN`.
+   Then `docker compose up -d`. In preview stages, use the full HTTPS URL
+   including `:8443`; the automatic HTTP redirect assumes external port 443.
+2. The certificate is from Caddy's private CA, so browsers will warn. That is
+   expected and is why no real users may be invited at this stage. Copy only
+   the CA's **public** certificate (never anything under `.../private/` or
+   `*.key`):
+
+   ```sh
+   docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt ./caddy-local-root.crt
+   openssl x509 -in caddy-local-root.crt -noout -fingerprint -sha256
+   curl --cacert caddy-local-root.crt -I https://192.168.1.50:8443/
+   ```
+3. To use a browser, do it only on a personal device you control: either
+   import `caddy-local-root.crt` as a trusted authority after checking the
+   fingerprint matches, or skip browser testing until stage 4. **Never**
+   install this CA or click through certificate warnings on a work device.
+   Remove the CA from your device when you finish testing.
+
+## 4. Public HTTPS (needed for work devices)
+
+**Gate: stop here unless all of these are true.**
+
+- You have a domain or DDNS hostname (for example from your registrar or a
+  DDNS service) pointing at your home public IP. Verify any NAS-provided DDNS
+  option on your firmware rather than assuming it exists.
+- Your router's WAN address is a real public IP. Compare the router's WAN IP
+  (router status page) with the address shown by an "what is my IP" site;
+  do not paste either anywhere public. If the WAN IP is in `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16` or `100.64.0.0/10` (CGNAT), or differs
+  from the public one, investigate CGNAT or double NAT before continuing.
+  Double NAT may be resolved on routers you control; ISP CGNAT generally needs
+  an ISP-provided public IP or a suitable gateway/tunnel. Tunnels (Cloudflare Tunnel etc.) are **not**
+  supported by the current config: the app trusts exactly one proxy hop, so
+  a tunnel would need an adapted and re-verified client-IP policy, and the
+  tunnel provider's terms on audio streaming must be checked.
+- Ports 80 and 443 are not already forwarded to something else, and the
+  router can forward external `80 → NAS:8080` and external `443 → NAS:8443`
+  (TCP). Port 80 is needed for certificate issuance and the HTTPS redirect.
+
+Then:
+
+1. In `.env`:
+
+   ```sh
+   MUSIC_HOST=music.example.com
+   MUSIC_ORIGIN=https://music.example.com      # no :8443, clients use 443
+   GATEWAY_BIND_IP=192.168.1.50                # NAS LAN IP
+   CADDY_CONFIG=./Caddyfile
+   DJANGO_HSTS_SECONDS=0
+   ```
+2. Add the two router forwards above, then `docker compose up -d` and
+   `docker compose logs gateway` until Caddy reports the certificate was
+   obtained.
+3. Verify from your own phone **on mobile data** (not home Wi-Fi):
+   `https://music.example.com` must load with no certificate warning, and
+   `http://` must redirect to `https://`. Test login, seeking, logout, and
+   listener rejection of edit actions. Only then try the work device.
+   Inspect `docker compose logs gateway`: `request.remote_ip` must show the
+   connecting device's public IP (LAN IP for LAN tests), not the same Docker
+   gateway IP for every device. If Docker/NAS networking hides all client IPs,
+   stop public rollout and fix that boundary before relying on per-IP lockouts.
+   Logs contain IPs and requested paths; keep them private.
+4. HSTS stays `0` on purpose until trusted HTTPS is confirmed working. After
+   that, set `DJANGO_HSTS_SECONDS=3600` and `docker compose up -d`. The app
+   never sends `includeSubDomains` or `preload`; do not add them.
+
+## Playback capacity
+
+The app uses one worker and 16 request threads. A slow audio transfer occupies
+one thread, so enough concurrent slow players can still make the site unresponsive.
+This is for a small trusted group, not a public streaming service. Test several
+simultaneous mobile streams and seeking on the NAS before sharing it. Do not add
+workers/replicas to work around this: background jobs use process-local locks.
+Larger-scale service needs authenticated media offloading and load testing.
+
+## Accounts and login protection
+
+- There is no built-in MFA. Use a long unique password for the admin
+  account, and consider not sharing the site more broadly until MFA (or an
+  authenticating proxy) is added.
+- Logins lock for 15 minutes after five failures from the same IP **or**
+  against the same username from any IP (a stranger can therefore lock a
+  known username for 15 minutes). Unlock early with:
+
+  ```sh
+  docker compose exec app python manage.py axes_reset_username USERNAME
+  docker compose exec app python manage.py axes_reset_ip 203.0.113.7
+  docker compose exec app python manage.py axes_reset      # everything
+  ```
+- This limits password guessing; it does not protect against volumetric
+  floods (DoS). If that happens, remove the router forwards.
+- No email is configured and there is no "forgot password" page. Users can
+  change their own password at `/accounts/password_change/`; an admin resets
+  one with `docker compose exec app python manage.py changepassword USERNAME`.
+
+## Backup and restore
+
+The `app_data` volume holds the SQLite database (catalogue, users, groups,
+history, login-lockout records), lookup caches and tag-write logs.
+`caddy_data` holds certificates and the local CA. Music is not in a volume.
+Volume names are prefixed with the project name: `versus_app_data`,
+`versus_caddy_data`.
+
+Let imports, lookups and tag writes finish, then stop the stack:
+
+```sh
+docker compose stop
+mkdir -p backups
+docker run --rm -v versus_app_data:/data:ro -v "$PWD/backups":/backup alpine \
+  tar czf /backup/app_data-$(date +%Y%m%d).tgz -C /data .
+docker run --rm -v versus_caddy_data:/data:ro -v "$PWD/backups":/backup alpine \
+  tar czf /backup/caddy_data-$(date +%Y%m%d).tgz -C /data .
+docker compose start
+```
+
+Keep backups private (`caddy_data` contains private keys) and off the NAS too.
+
+Restore only after taking a fresh backup and verifying the selected archive
+(`tar tzf backups/app_data-YYYYMMDD.tgz`). Replace `YYYYMMDD` below. This
+explicitly empties the app volume before restoring, including newer files
+and journals, so use it only when deliberately rolling back:
+
+```sh
+docker compose stop
+docker run --rm -v versus_app_data:/data -v "$PWD/backups":/backup:ro alpine \
+  sh -c 'tar tzf /backup/app_data-YYYYMMDD.tgz >/dev/null && find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar xzf /backup/app_data-YYYYMMDD.tgz -C /data && chown -R 10001:10001 /data'
+docker compose start
+```
+
+Never run `docker compose down -v`: it deletes the volumes. `docker compose
+down` (without `-v`) is safe.
+
+To bring in an existing local catalogue instead, see the note at the end of
+the next section: its stored absolute music paths must match the container's.
+
+## Updating
+
+```sh
+docker compose stop                    # after active jobs finish; take a backup
+# Update project sources using your normal transfer method (or git pull if configured).
+docker compose build --pull
+# Throwaway container: no production volumes, ports, proxy headers or secrets.
+docker run --rm --network none -e DJANGO_DEBUG=true -e DJANGO_HTTPS=false \
+  -e DJANGO_TRUST_PROXY=false -e DJANGO_SECRET_KEY=isolated-test-only \
+  versus-app python manage.py test library versus_site.tests
+docker compose up -d
+```
+
+The image name `versus-app` comes from project `versus` and service `app`;
+confirm it with `docker compose images` if you override the project name.
+The throwaway container tests application/security code. The repository's
+`versus_site.test_deployment` also checks files deliberately excluded from the
+image; run the full `python manage.py test` in a development checkout with
+PyYAML installed to include Compose structure tests (otherwise those skip).
+Dependencies are pinned in `requirements.txt`; to update them, change it,
+rebuild and rerun the tests. If tests fail, do not run `up`; the old
+containers keep the previous image until replaced.
+
+# Run with Docker (standalone, this computer only)
+
+For local use only. This exposes plain HTTP on `127.0.0.1` and must not be
+port-forwarded or exposed beyond this computer; use the Compose deployment
+above for anything else.
+
+From the project directory (Docker must be installed and running):
+
+```sh
+docker build -t versus-platform .
+export DJANGO_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
+docker run -d --name versus-platform \
+  -p 127.0.0.1:8000:8000 \
+  -e DJANGO_SECRET_KEY \
+  --mount type=volume,source=versus-data,target=/app/db \
+  --mount type=bind,source="/absolute/path/to/music",target=/music,readonly \
+  versus-platform
+docker exec -it versus-platform python manage.py createsuperuser
+```
+
+Replace `/absolute/path/to/music` with your music folder, then open
+<http://localhost:8000>. Keep the generated secret in a secure place and reuse it
+when recreating the container. Startup applies migrations and collects static files;
+Gunicorn serves the app and WhiteNoise serves CSS/JavaScript with debug disabled.
+View startup errors with `docker logs versus-platform`.
+
+- The `versus-data` volume persists the SQLite database, lookup caches and tag-write
+  logs across container replacements. Do not delete it unless you want to erase that data.
+  A new volume starts with an empty catalogue; your existing local database is not copied.
+- Music is mounted read-only for safe browsing/import/playback. Remove `,readonly`
+  to enable **Edit Tags**, which changes the actual host files. The container runs
+  as UID/GID `10001:10001`; bind-mounted files need matching read/write permissions.
+  If you bind-mount `/app/db` instead of using a named volume, that directory must
+  also be writable by `10001:10001`.
+- `config.docker.json` is the credential-free default, restricted to `/music`.
+  To customize it, copy it to a private file and add
+  `--mount type=bind,source="/absolute/path/to/config.json",target=/app/config.json,readonly`
+  to `docker run`. Use container paths, and set your contact in `enrichment.user_agent`
+  before MusicBrainz lookups. Pass API tokens at runtime using `-e DISCOGS_TOKEN`
+  or `-e GEMINI_API_KEY` after exporting them; never put secrets in `config.docker.json`.
+- For Ollama on Docker Desktop, the default uses `host.docker.internal:11434`.
+  On Linux, add `--add-host=host.docker.internal:host-gateway` and ensure Ollama
+  accepts connections from the container, or configure a reachable `insights.ollama_url`.
+- Keep one container and one Gunicorn worker: background-job state and locks live
+  in one process, and SQLite is not intended here for multi-replica deployment.
+  Let imports/enrichment/tag writes finish before stopping or recreating the container.
+- Do not change `DJANGO_ALLOWED_HOSTS` or expose this container to reach it
+  from other devices: use the Compose deployment above, which configures
+  HTTPS, secure cookies and the trusted proxy.
+- Existing catalogues store absolute music paths. To reuse one, stop the old app,
+  back up the database, copy it into the volume as `/app/db/db.sqlite3` (owned by
+  `10001:10001`), and mount music at the original absolute paths with a matching
+  private config. Mounting it at `/music` instead requires a fresh import; don't
+  rewrite the original database in place.
+
 # Jira Board
 https://adrianogodinho-1792274415428.atlassian.net/jira/software/projects/VSP/boards/2?filter=&groupBy=none
 

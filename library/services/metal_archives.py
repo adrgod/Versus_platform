@@ -24,6 +24,7 @@ from library.models import (
 )
 from library.services import resolver
 from library.services.http_cache import CachedJsonClient, ServiceError
+from library.services.artist_photo import has_photo, store_if_missing
 from library.services.images import download_image
 
 SOURCE = "metal-archives"
@@ -140,6 +141,15 @@ def _year(text):
     return int(match.group(1)) if match else None
 
 
+def _photo_url(html_text):
+    """The band photo (not the logo) on a band page, or ""."""
+    for tag in re.findall(r"<a\b[^>]*>", html_text or "", flags=re.S):
+        if re.search(r'id="photo"', tag):
+            href = re.search(r'href="([^"]+)"', tag)
+            return html_lib.unescape(href.group(1)) if href else ""
+    return ""
+
+
 def parse_band_page(html_text):
     pairs = _definitions(html_text)
     label = pairs.get("current label") or pairs.get("last known label") or ""
@@ -150,6 +160,7 @@ def parse_band_page(html_text):
         "band_status": pairs.get("status", ""),
         "genre_text": pairs.get("genre", ""),
         "label": "" if label.casefold() in ("unsigned/independent", "unsigned") else label,
+        "photo_url": _photo_url(html_text),
     }
 
 
@@ -197,8 +208,15 @@ def match_band(client, artist, albums):
     """
     similarity = _similarity()
     votes, bands = Counter(), {}
+    album_search_error = None
     for album in albums[:MAX_PROBES]:
-        for row in client.search_albums(artist.artist_name, _query_title(album.album_name)):
+        try:
+            rows = client.search_albums(artist.artist_name, _query_title(album.album_name))
+        except MetalArchivesError as error:
+            # The album search is refused or down: fall back to searching the band by name.
+            album_search_error = error
+            break
+        for row in rows:
             if (similarity(row["title"], album.album_name) >= TITLE_THRESHOLD
                     and similarity(row["band_name"], artist.artist_name) >= NAME_THRESHOLD):
                 votes[row["band_id"]] += 1
@@ -207,8 +225,13 @@ def match_band(client, artist, albums):
         best = votes.most_common(1)[0][0]
         return bands[best], ""
 
-    named = [band for band in client.search_bands(artist.artist_name)
-             if similarity(band["name"], artist.artist_name) >= NAME_THRESHOLD]
+    try:
+        found = client.search_bands(artist.artist_name)
+    except MetalArchivesError:
+        if album_search_error is not None:
+            raise album_search_error  # both searches failed: report the first error
+        raise
+    named = [band for band in found if similarity(band["name"], artist.artist_name) >= NAME_THRESHOLD]
     if len(named) == 1:
         return named[0], ""
     if not named:
@@ -320,6 +343,7 @@ def _look_up_artist(client, artist, *, stats, refresh, only_album_ids):
         entry.save()
         _store_genres(artist, info["genre_text"])
     stats.artists_matched += 1
+    _fill_photo(client, artist, info["photo_url"], band["url"])
 
     for album in albums:
         if only_album_ids and album.pk not in only_album_ids:
@@ -351,6 +375,16 @@ def _store_genres(artist, genre_text):
     link_facets(ArtistFacet, "artist", artist,
                 [(FacetKind.GENRE, name, "", "", 100 - 10 * index) for index, name in enumerate(names)],
                 source=SOURCE)
+
+
+def _fill_photo(client, artist, photo_url, referer):
+    """Give an artist without a picture the band photo of its Metal Archives page (never replaces one)."""
+    if not photo_url or has_photo(artist):
+        return
+    try:
+        store_if_missing(artist, client.cover(photo_url, referer=referer))
+    except Exception:  # the lookup's details are still stored
+        pass
 
 
 def _look_up_album(client, band, album, stats):

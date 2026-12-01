@@ -7,6 +7,7 @@ from django.urls import reverse
 from .models import Track, Album, AlbumFacet, AlbumProfile, Artist, ArtistFacet, ArtistProfile, EnrichmentStatus
 from .services import enrichment, explorer, resolver
 from .services.importer import import_records
+from library.testing import make_editor
 
 BAND_ID = "11111111-1111-1111-1111-111111111111"
 OTHER_BAND_ID = "22222222-2222-2222-2222-222222222222"
@@ -230,7 +231,7 @@ class ExplorerTests(TestCase):
         self.assertEqual({row["name"]: row["count"] for row in decade.rows}, {"1980s": 3, "1990s": 1})
 
     def test_pages_render(self):
-        user = get_user_model().objects.create_user(username="explorer", password="not-a-real-password")
+        user = make_editor(get_user_model().objects.create_user(username="explorer", password="not-a-real-password"))
         client = Client(HTTP_HOST="localhost")
         client.force_login(user)
         response = client.get(reverse("library:explore"), {"f": ["genre:thrash metal", "studio:prairie sun"]})
@@ -308,7 +309,7 @@ class ReviewFixTests(TestCase):
 
         job = enrichment_service.BackgroundJob(kind="musicbrainz", running=False, stats=enrichment.EnrichmentStats())
         job.stats.errors = ["Exodus: MusicBrainz stayed busy"]
-        user = get_user_model().objects.create_user(username="lookup", password="not-a-real-password")
+        user = make_editor(get_user_model().objects.create_user(username="lookup", password="not-a-real-password"))
         client = Client(HTTP_HOST="localhost")
         client.force_login(user)
         with patch.object(enrichment_service, "get_job", return_value=job):
@@ -340,7 +341,7 @@ class AlbumInheritsArtistTagsTests(TestCase):
         AlbumFacet.objects.filter(album=album, facet__kind="member").delete()
         get_user_model().objects.create_user("u", password="p")
         client = Client()
-        client.login(username="u", password="p")
+        client.force_login(get_user_model().objects.get(username="u"))
         page = client.get(reverse("library:album-detail", args=(album.pk,))).content.decode()
         self.assertIn("United States", page)
         self.assertNotIn("Tom Hunting", page)
@@ -355,7 +356,7 @@ class ArtistFilterTests(TestCase):
         enrichment.enrich_library(FakeMusicBrainz())
         get_user_model().objects.create_user("u", password="p")
         self.web = Client()
-        self.web.login(username="u", password="p")
+        self.web.force_login(get_user_model().objects.get(username="u"))
 
     def names(self, **params):
         response = self.web.get(reverse("library:artist-list"), params)
@@ -383,7 +384,7 @@ class CompletenessGroupingTests(TestCase):
         enrichment.enrich_library(FakeMusicBrainz())
         get_user_model().objects.create_user("u", password="p")
         self.web = Client()
-        self.web.login(username="u", password="p")
+        self.web.force_login(get_user_model().objects.get(username="u"))
 
     def groups(self, by):
         with patch("library.views.repository.get_config", return_value={"quality_attributes": ["title", "genre"]}):
@@ -414,7 +415,7 @@ class AlbumDetailsTableTests(TestCase):
         album = Album.objects.get(album_name__startswith="Bonded")
         get_user_model().objects.create_user("u", password="p")
         client = Client()
-        client.login(username="u", password="p")
+        client.force_login(get_user_model().objects.get(username="u"))
         return client.get(reverse("library:album-detail", args=(album.pk,))), album
 
     def test_details_table_replaces_the_header_tags(self):
@@ -441,7 +442,7 @@ class AlbumCreditsTableTests(TestCase):
         album = Album.objects.get(album_name__startswith="Bonded")
         get_user_model().objects.create_user("u", password="p")
         client = Client()
-        client.login(username="u", password="p")
+        client.force_login(get_user_model().objects.get(username="u"))
         response = client.get(reverse("library:album-detail", args=(album.pk,)))
         cells = {cell["label"]: cell["entries"] for cell in response.context["credit_cells"]}
         self.assertEqual([e["name"] for e in cells["Main composer"]], ["Kirk Hammett"])  # a band member
@@ -460,7 +461,7 @@ class AlbumCreditsTableTests(TestCase):
         album = Album.objects.get(album_name__startswith="Bonded")
         get_user_model().objects.create_user("u", password="p")
         client = Client()
-        client.login(username="u", password="p")
+        client.force_login(get_user_model().objects.get(username="u"))
         page = client.get(reverse("library:album-detail", args=(album.pk,))).content.decode()
         self.assertEqual(page.count("credit-group is-empty"), 6 + 2)  # six credits plus label and country (the year is known)
 
@@ -514,9 +515,9 @@ class LocalCreditSourceTests(TestCase):
 class FillMissingDataTests(TestCase):
     def setUp(self):
         import_records([record(genre="", date="")])
-        get_user_model().objects.create_user("u", password="p")
+        make_editor(get_user_model().objects.create_user("u", password="p"))
         self.web = Client()
-        self.web.login(username="u", password="p")
+        self.web.force_login(get_user_model().objects.get(username="u"))
 
     def percent(self):
         with patch("library.views.repository.get_config", return_value={"quality_attributes": ["title", "date", "genre"]}):
@@ -569,7 +570,7 @@ class TrackNumberFromFilenameTests(TestCase):
         import_records([record(tracknumber="", file_path="/music/05 Bonded by Blood.mp3")])
         get_user_model().objects.create_user("u", password="p")
         web = Client()
-        web.login(username="u", password="p")
+        web.force_login(get_user_model().objects.get(username="u"))
         with patch("library.views.repository.get_config", return_value={"quality_attributes": ["tracknumber"]}):
             response = web.get(reverse("library:completeness-report"))
         self.assertEqual(response.context["overall_percent"], 100)
@@ -581,7 +582,7 @@ class DashboardCompletenessTests(TestCase):
         import_records([record(genre="", date="")])
         get_user_model().objects.create_user("u", password="p")
         web = Client()
-        web.login(username="u", password="p")
+        web.force_login(get_user_model().objects.get(username="u"))
         from . import repository
         config = {**repository.get_config(), "quality_attributes": ["title", "date", "genre"]}
         with patch("library.views.repository.get_config", return_value=config):
@@ -649,7 +650,7 @@ class ResolverTests(TestCase):
         self.assertEqual(album.resolved_sources["label"], "musicbrainz")
         get_user_model().objects.create_user("u", password="p")
         web = Client()
-        web.login(username="u", password="p")
+        web.force_login(get_user_model().objects.get(username="u"))
         self.assertContains(web.get(reverse("library:dashboard")), "1985")
         self.assertContains(web.get(reverse("library:album-list")), "1985")
         self.assertContains(web.get(reverse("library:artist-detail", args=(album.artist_id,))), "1985")

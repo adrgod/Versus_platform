@@ -1,0 +1,76 @@
+name: versus
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set a generated secret in .env}
+      DJANGO_HTTPS: "true"
+      DJANGO_TRUST_PROXY: "true"
+      DJANGO_ALLOWED_HOSTS: ${MUSIC_HOST:-localhost}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${MUSIC_ORIGIN:-https://localhost:8443}
+      DJANGO_HSTS_SECONDS: ${DJANGO_HSTS_SECONDS:-0}
+      DJANGO_DB_PATH: /app/db/db.sqlite3
+      DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - app_data:/app/db
+      - type: bind
+        source: ${MUSIC_PATH:?Set the absolute NAS music folder in .env}
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MUSIC_CONFIG:-./config.docker.json}
+        target: /app/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    # No ports: only the gateway may expose the application.
+    networks: [backend]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      MUSIC_HOST: ${MUSIC_HOST:-localhost}
+    ports:
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+    volumes:
+      - type: bind
+        source: ${CADDY_CONFIG:-./Caddyfile.local}
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [backend]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # Dedicated bridge; outbound internet is needed for enrichment and certificates.
+  # Do not attach unrelated/untrusted containers to this network.
+  backend:
+
+volumes:
+  app_data:
+  caddy_data:
+  caddy_config:

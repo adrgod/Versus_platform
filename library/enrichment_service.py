@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from django.db import connection
 from django.utils import timezone
 
-from .services import discogs, fill_missing, insights, metal_archives
+from .services import allmusic, discogs, fill_missing, insights, metal_archives
 from .services.enrichment import EnrichmentStats, enrich_library
 
 
@@ -37,6 +37,7 @@ JOB_LABELS = {
     "fill": "Fill in Missing Data",
     "metal": "Lookup MetalArchives",
     "discogs": "Lookup Discogs",
+    "allmusic": "Lookup AllMusic",
 }
 RUNNERS = {
     "musicbrainz": (enrich_library, EnrichmentStats),
@@ -44,6 +45,7 @@ RUNNERS = {
     "fill": (fill_missing.run, fill_missing.FillStats),
     "metal": (metal_archives.run, metal_archives.MetalStats),
     "discogs": (discogs.run, discogs.DiscogsStats),
+    "allmusic": (allmusic.run, allmusic.AllMusicStats),
 }
 _lock = threading.Lock()
 _jobs = {}

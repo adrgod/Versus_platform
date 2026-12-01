@@ -13,16 +13,16 @@ def looks_like_image(data):
     )
 
 
-def download_image(url, user_agent, *, referer=None, timeout=30):
+def download_image(url, user_agent, *, referer=None, timeout=30, headers=None):
     """The image bytes at ``url``; None when there is no picture (404, or not an image).
 
     Raises ``urllib.error.URLError`` / ``HTTPError`` for other failures so callers can report them.
     """
-    headers = {"User-Agent": user_agent, "Accept": "image/jpeg,image/png,image/webp,image/*;q=0.8"}
+    sent = {"User-Agent": user_agent, "Accept": "image/jpeg,image/png,image/webp,image/*;q=0.8", **(headers or {})}
     if referer:
-        headers["Referer"] = referer
+        sent["Referer"] = referer
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=sent), timeout=timeout) as response:
             data = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as error:
         if error.code in (404, 410):

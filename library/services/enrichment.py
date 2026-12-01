@@ -183,10 +183,25 @@ def enrich_library(client=None, *, refresh=False, artist_ids=None, album_ids=Non
             stats.errors.append(f"{artist.artist_name}: {message}")
             _mark_error(ArtistProfile, artist=artist, note=message)
         stats.artists_done += 1
+    if not refresh and artist_ids is None and hasattr(client, "artist_photo"):
+        _photos_for_matched_artists(client, should_stop)
     stats.current = ""
     if progress:
         progress(stats)
     return stats
+
+
+def _photos_for_matched_artists(client, should_stop=None):
+    """A plain run also gives the artists matched earlier (before pictures existed) their picture."""
+    for artist in Artist.objects.filter(profile__status=EnrichmentStatus.MATCHED).exclude(profile__external_id=""):
+        if should_stop and should_stop():
+            break
+        if _has_photo(artist):
+            continue
+        try:
+            fill_artist_photo(client, artist, (client.artist(artist.profile.external_id) or {}).get("relations"))
+        except Exception:
+            continue
 
 
 def _error_text(error):
@@ -238,6 +253,8 @@ def _enrich_artist(client, artist, *, stats=None, refresh=True, only_album_ids=N
     )
     if reuse_artist:
         release_groups = client.release_groups(profile.external_id)
+        if not _has_photo(artist):
+            fill_artist_photo(client, artist, (client.artist(profile.external_id) or {}).get("relations"))
     elif profile.id_set_manually and profile.external_id:
         mbid, score, note = profile.external_id, Decimal("1.00"), "MusicBrainz ID set by hand"
         release_groups = client.release_groups(mbid)
@@ -245,6 +262,7 @@ def _enrich_artist(client, artist, *, stats=None, refresh=True, only_album_ids=N
         mbid, score, release_groups, note = match_artist(client, artist.artist_name, titles, artist.artist_country)
         if mbid is None:
             _store_artist_not_found(profile, note)
+            fill_artist_photo(client, artist, [])
             for album in albums:
                 AlbumProfile.objects.update_or_create(
                     album=album, defaults={"status": EnrichmentStatus.NOT_FOUND, "note": "Artist not matched"}
@@ -262,6 +280,7 @@ def _enrich_artist(client, artist, *, stats=None, refresh=True, only_album_ids=N
         with transaction.atomic():
             _store_artist(profile, artist, data, score, note, release_groups, albums)
         stats.artists_matched += 1
+        fill_artist_photo(client, artist, data.get("relations"))
 
     for album in albums:
         if only_album_ids and album.pk not in only_album_ids:
@@ -535,6 +554,28 @@ def enrich_album(client, album, release_groups):
     fill_cover(client, album, group["id"])
     inherit_artist_tags(album)
     return True
+
+
+from library.services.artist_photo import has_photo as _has_photo, store_if_missing  # noqa: E402
+
+
+def fill_artist_photo(client, artist, relations):
+    """Give an artist without a picture one from the web.
+
+    A picture from the file tags is never replaced, and a source that is missing or offline
+    never fails the artist's lookup. Returns True when a picture was added.
+    """
+    fetch = getattr(client, "artist_photo", None)
+    if fetch is None or _has_photo(artist):
+        return False
+    try:
+        image = (fetch(relations or [], artist.artist_name, artist.rejected_photos)
+                 if artist.rejected_photos else fetch(relations or [], artist.artist_name))
+    except Exception:
+        return False
+    if not image:
+        return False
+    return store_if_missing(artist, image)
 
 
 def fill_cover(client, album, release_group_id):

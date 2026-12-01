@@ -4,8 +4,20 @@
     {
       "name": "versus-preview",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["-c", "cd /Users/adriano.godinho/Documents/Personal/Versus_platform && PYTHONPATH=/private/tmp/claude-501/-Users-adriano-godinho--claude-spares-spare-USaDxM/5d9fcdaf-a0fd-43f4-9cff-3dce201a035f/scratchpad/preview DJANGO_SETTINGS_MODULE=preview_settings .venv/bin/python manage.py runserver 127.0.0.1:${PORT:-8766} --noreload"],
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/adriano.godinho/Documents/Personal/Versus_platform && PYTHONPATH=/private/tmp/claude-501/-Users-adriano-godinho--claude-spares-spare-USaDxM/5d9fcdaf-a0fd-43f4-9cff-3dce201a035f/scratchpad/preview DJANGO_SETTINGS_MODULE=preview_settings .venv/bin/python manage.py runserver 127.0.0.1:${PORT:-8766} --noreload"
+      ],
       "port": 8766
+    },
+    {
+      "name": "versus-links",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/adriano.godinho/Documents/Personal/Versus_platform && PYTHONPATH=/private/tmp/claude-501/-Users-adriano-godinho-Documents-Personal-Versus-platform/bdef59fc-aa80-41c1-a9ed-df6224be1f52/scratchpad/pv DJANGO_SETTINGS_MODULE=pvsettings .venv/bin/python manage.py runserver 127.0.0.1:8777 --noreload"
+      ],
+      "port": 8777
     }
   ]
 }

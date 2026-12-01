@@ -14,7 +14,9 @@ from django.utils import timezone
 from library import repository
 from library.models import Album, AlbumFacet, DiscogsAlbum, EnrichmentStatus, FacetKind
 from library.services import resolver
+from library.services.artist_photo import has_photo, store_if_missing
 from library.services.http_cache import CachedJsonClient, ServiceError
+from library.services.images import download_image
 
 SOURCE = "discogs"
 NAME_THRESHOLD = 0.85
@@ -50,8 +52,19 @@ class DiscogsClient(CachedJsonClient):
                         per_page=CANDIDATES) or {}
         return data.get("results", [])
 
+    def search_artists(self, name):
+        return (self.get("database/search", type="artist", q=name, per_page=10) or {}).get("results", [])
+
     def master(self, master_id):
         return self.get(f"masters/{master_id}")
+
+    def artist(self, artist_id):
+        return self.get(f"artists/{artist_id}")
+
+    def download(self, url):
+        """Image bytes from a Discogs image address (they want the token), or None."""
+        self._wait_turn()
+        return download_image(url, self.user_agent, headers=self.extra_headers())
 
     def release(self, release_id):
         return self.get(f"releases/{release_id}")
@@ -210,6 +223,7 @@ def look_up_album(client, album, stats):
         entry.status, entry.note, entry.enriched_at = EnrichmentStatus.NOT_FOUND, "No matching release on Discogs", now
         entry.credits = []
         entry.save()
+        _fill_artist_photo(client, album.artist)
         _store_facets(album, [])
         stats.albums_not_found += 1
         return False
@@ -220,12 +234,59 @@ def look_up_album(client, album, stats):
     entry.release_year = release.get("year") or None
     entry.label = clean_name(labels[0].get("name"))[:100] if labels else ""
     entry.credits = credits
+    _fill_artist_photo(client, album.artist, release)
     entry.status, entry.note, entry.enriched_at = EnrichmentStatus.MATCHED, "" if credits else "Matched, but the release lists no credits", now
     entry.save()
     _store_facets(album, credits)
     stats.albums_matched += 1
     stats.credits_found += len(credits)
     return True
+
+
+def _photo_shaped(image):
+    """False for the wide banners Discogs often holds as an artist's image (usually a logo)."""
+    width, height = image.get("width") or 0, image.get("height") or 0
+    return not (width and height) or 0.6 <= width / height <= 2.2
+
+
+def _artist_ids(client, artist, release):
+    """Discogs artist ids to try: the release's matching main artist, else the exact-name search hit."""
+    from library.services.enrichment import similarity
+
+    ids = [credited["id"] for credited in (release or {}).get("artists") or []
+           if credited.get("id") and similarity(clean_name(credited.get("name")), artist.artist_name) >= NAME_THRESHOLD]
+    if ids or not hasattr(client, "search_artists"):
+        return ids[:1]
+    exact = [hit["id"] for hit in client.search_artists(artist.artist_name)
+             if (hit.get("title") or "").strip().casefold() == artist.artist_name.strip().casefold()]
+    return exact[:1]
+
+
+def _fill_artist_photo(client, artist, release=None):
+    """Remember the artist's Discogs id (for the page link) and give a picture-less artist its Discogs one.
+
+    Never replaces a picture; never fails the lookup. The artist is the release's matching main
+    artist; with no release, the search hit whose name is exactly the artist's (a numbered
+    namesake like "Name (2)" never matches).
+    """
+    needs_photo = not has_photo(artist) and hasattr(client, "artist")
+    if not needs_photo and artist.discogs_id:
+        return
+    try:
+        for artist_id in _artist_ids(client, artist, release):
+            if artist.discogs_id != artist_id:
+                artist.discogs_id = artist_id
+                artist.save(update_fields=["discogs_id"])
+            if not needs_photo:
+                return
+            images = [image for image in (client.artist(artist_id) or {}).get("images") or [] if _photo_shaped(image)]
+            images.sort(key=lambda image: image.get("type") != "primary")
+            for image in images:
+                url = image.get("uri") or image.get("resource_url")
+                if url and store_if_missing(artist, client.download(url)):
+                    return
+    except Exception:
+        return
 
 
 def _store_facets(album, credits):

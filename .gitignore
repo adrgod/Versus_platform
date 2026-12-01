@@ -17,3 +17,7 @@ db/metal_archives_cache/
 
 db/discogs_cache/
 config.json
+.env
+.env.*
+!.env.example
+staticfiles/

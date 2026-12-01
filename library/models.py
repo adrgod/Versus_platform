@@ -8,6 +8,8 @@ class Artist(models.Model):
     artist_country = models.CharField(max_length=30, blank=True)
     artist_formed_year = models.IntegerField(null=True, blank=True)
     artist_photo = models.BinaryField(editable=True, null=True, blank=True)
+    discogs_id = models.IntegerField(null=True, blank=True)  # the artist's page on discogs.com
+    rejected_photos = models.JSONField(default=list, blank=True)  # SHA-1 of pictures the user removed; never fetched again
     # The value every page shows: the file tag, else what lookups found. Rebuilt by
     # services/resolver.py; ``resolved_sources`` says where each value came from.
     resolved_country = models.CharField(max_length=100, blank=True)
@@ -83,6 +85,9 @@ class LibraryState(models.Model):
     last_scan_status = models.CharField(max_length=20, default="never")
     scan_error = models.TextField(null=True, blank=True)
     scanned_track_count = models.IntegerField(default=0)
+
+    class Meta:
+        permissions = [("manage_catalogue", "Can manage the shared music catalogue")]
 
     @classmethod
     def load(cls):
@@ -187,6 +192,35 @@ class MetalArchivesAlbum(models.Model):
     release_date = models.CharField(max_length=40, blank=True)
     release_year = models.IntegerField(null=True, blank=True)
     label = models.CharField(max_length=100, blank=True)
+    enriched_at = models.DateTimeField(null=True, blank=True)
+
+
+class AllMusicArtist(models.Model):
+    """What AllMusic (allmusic.com) says about an artist. Kept apart from the other sources."""
+
+    artist = models.OneToOneField(Artist, on_delete=models.CASCADE, related_name="allmusic")
+    am_id = models.CharField(max_length=40, blank=True)  # e.g. "mn0003142455"
+    url = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=20, choices=EnrichmentStatus.choices, blank=True, default="")
+    note = models.CharField(max_length=300, blank=True)
+    name = models.CharField(max_length=200, blank=True)
+    genre_text = models.CharField(max_length=300, blank=True)  # genres, then styles, comma separated
+    formed_year = models.IntegerField(null=True, blank=True)
+    enriched_at = models.DateTimeField(null=True, blank=True)
+
+
+class AllMusicAlbum(models.Model):
+    """What AllMusic says about an album: the matched page, year, label and genres."""
+
+    album = models.OneToOneField(Album, on_delete=models.CASCADE, related_name="allmusic")
+    am_id = models.CharField(max_length=40, blank=True)  # e.g. "mw0003142455"
+    url = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=20, choices=EnrichmentStatus.choices, blank=True, default="")
+    note = models.CharField(max_length=300, blank=True)
+    title = models.CharField(max_length=300, blank=True)
+    release_year = models.IntegerField(null=True, blank=True)
+    label = models.CharField(max_length=100, blank=True)
+    genre_text = models.CharField(max_length=300, blank=True)
     enriched_at = models.DateTimeField(null=True, blank=True)
 
 

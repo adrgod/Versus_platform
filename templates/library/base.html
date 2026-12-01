@@ -28,7 +28,7 @@
       d.setAttribute("data-motion", s.motion || "full");
     })();
   </script>
-  <link rel="stylesheet" href="{% static 'library/library.css' %}?v=25">
+  <link rel="stylesheet" href="{% static 'library/library.css' %}?v=32">
 </head>
 <body>
   <div class="app-frame">
@@ -86,7 +86,7 @@
         <a href="{% url 'library:artist-list' %}" class="{% if 'artist' in request.resolver_match.url_name %}active{% endif %}">Artists</a>
         <a href="{% url 'library:review-list' %}" class="{% if request.resolver_match.url_name == 'review-list' %}active{% endif %}">Reviews</a>
         <a href="{% url 'library:history' %}" class="{% if request.resolver_match.url_name == 'history' %}active{% endif %}">History</a>
-        <a href="{% url 'library:batch-index' %}" class="{% if 'batch' in request.resolver_match.url_name %}active{% endif %}">Batches</a>
+        {% if perms.library.manage_catalogue %}<a href="{% url 'library:batch-index' %}" class="{% if 'batch' in request.resolver_match.url_name %}active{% endif %}">Batches</a>{% endif %}
         <a href="{% url 'library:quality-report' %}" class="{% if request.resolver_match.url_name == 'quality-report' or request.resolver_match.url_name == 'edit-tags' %}active{% endif %}">Tag health</a>
         <a href="{% url 'library:browse' %}" class="{% if request.resolver_match.url_name == 'browse' %}active{% endif %}">Browse</a>
         <a href="{% url 'library:explore' %}" class="{% if request.resolver_match.url_name == 'explore' or request.resolver_match.url_name == 'decade-index' or request.resolver_match.url_name == 'enrichment' %}active{% endif %}">Explore</a>
