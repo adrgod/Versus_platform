@@ -38,6 +38,9 @@ COPY deployment/__init__.py deployment/protocol.py ./deployment/
 COPY config.docker.json ./config.json
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
+# COPY preserves restrictive host modes; the non-root runtime must read sources.
+RUN chmod -R a+rX /app /usr/local/bin/docker-entrypoint.sh
+
 USER versus
 EXPOSE 8000
 

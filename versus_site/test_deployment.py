@@ -415,6 +415,13 @@ class ImageInvariantTests(SimpleTestCase):
         self.assertIn('COPY config.docker.json ./config.json', text)
         self.assertNotRegex(text, r'COPY \. ')
 
+    def test_sources_are_readable_before_switching_to_runtime_user(self):
+        text = read('Dockerfile')
+        permissions = 'RUN chmod -R a+rX /app /usr/local/bin/docker-entrypoint.sh'
+        self.assertIn(permissions, text)
+        self.assertLess(text.rindex('\nCOPY '), text.index(permissions))
+        self.assertLess(text.index(permissions), text.index('\nUSER versus\n'))
+
     def test_dockerfile_update_wiring(self):
         text = read('Dockerfile')
         self.assertIn("ARG APP_COMMIT=''", text)

@@ -2,12 +2,15 @@
 
 This setup prepares the library for browser access away from home
 (for example on a work device where you cannot install a VPN). The target is
-UGREEN DXP4800 Plus on UGOS Pro 1.21.1.0016. Docker is unavailable on the
-development machine. Both Caddyfiles validate and their routes were tested
-locally with Caddy 2.11.9 over plain HTTP against a fake app
-(`deployment/test_gateway.py`), but image builds, Compose mounts, HTTPS
-certificates, NAS SSH/sudo and these NAS instructions have not been verified
-end to end. Check each result as you go.
+UGREEN DXP4800 Plus on UGOS Pro 1.21.1.0016. Local Docker Desktop testing on
+Apple Silicon verified the image build, 294 containerized application tests,
+and an isolated Compose stack with local-CA HTTPS, login, static files,
+listener permission checks and database/session persistence after app restart.
+The test used an empty music folder and a fresh database, not the real library.
+Both Caddyfiles also validate and their routes were tested locally with Caddy
+2.11.9 over plain HTTP against a fake app (`deployment/test_gateway.py`).
+NAS mounts, real music playback, public HTTPS certificates and NAS SSH/sudo
+updates remain unverified end to end. Check each result as you go.
 
 The stack has two containers. `app` (Django/Gunicorn) has **no published
 port**; only `gateway` (Caddy) is reachable and terminates HTTPS. Never add a
